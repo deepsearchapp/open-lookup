@@ -1,0 +1,161 @@
+# open-lookup
+
+**Zero-API-key public entity lookup CLI, local MCP server, TypeScript library, and Agent Skills — built for AI agents by [DeepSearch](https://deepsearch.app).**
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
+[![Node.js >= 20.9](https://img.shields.io/badge/node-%3E%3D20.9-brightgreen.svg)](https://nodejs.org)
+[![MCP Ready](https://img.shields.io/badge/MCP-stdio-black.svg)](#local-mcp-server)
+
+AI agents spend thousands of tokens fetching messy HTML, guessing corporate jurisdictions, conflating people who share a username, or citing links without receipts. `open-lookup` replaces that with one structured, keyless public-registry tool that works on the first command.
+
+Every lookup returns the same deterministic envelope (`schemaVersion: "1.0.0"`):
+
+- **`candidates[]`** — distinct entities kept apart (never merges two legal entities in different jurisdictions or two accounts sharing a handle)
+- **`evidence[]`** — verifiable receipts (`source`, `url`, `fetchedAt`, `method`, `status`, `sha256`, `confidence`)
+- **`unknowns[]`** — explicit statement of what public sources did not contain and cannot prove
+- **`--compact` / `--json` / `--md`** — clean stdout for scripts and agents; diagnostics on stderr; predictable exit codes (`0` ok/not_found, `1` error, `2` usage)
+
+## Try it in 10 seconds (no API key)
+
+```bash
+# Auto-detect what an input is and inspect it
+npx -y github:deepsearchapp/open-lookup auto "stripe.com"
+
+# Company check across SEC EDGAR, GLEIF LEI, GitHub Org, and RDAP/DNS
+npx -y github:deepsearchapp/open-lookup company "Apple" --domain apple.com --json
+
+# Check a handle across 9 keyless public APIs (keeps each profile separate)
+npx -y github:deepsearchapp/open-lookup handle torvalds --platforms github,hackernews,bluesky --compact
+
+# Decode a VIN via ISO 3779 + NHTSA vPIC + NHTSA recalls & complaints
+npx -y github:deepsearchapp/open-lookup vin 1HGCM82633A004352
+
+# Inspect local photo EXIF, GPS, PNG AI metadata, and C2PA markers (never uploads the file)
+npx -y github:deepsearchapp/open-lookup photo ./image.jpg --json
+```
+
+> Or install locally from source:
+> ```bash
+> git clone https://github.com/deepsearchapp/open-lookup.git
+> cd open-lookup && npm install && npm run build
+> node dist/cli.js --help
+> ```
+
+## What works with zero API keys
+
+| Command / MCP tool | Public sources & local engines | Key design guardrail |
+| --- | --- | --- |
+| `company` / `lookup_company` | SEC EDGAR (`company_tickers` + `submissions`), GLEIF LEI, GitHub Orgs, optional domain RDAP/DNS | Keeps every legal entity & jurisdiction as a separate candidate |
+| `handle` / `lookup_handle` | GitHub, Hacker News, Bluesky, Reddit, npm, PyPI, Hugging Face, ORCID, Keybase | Never merges matching usernames; surfaces verified `crossLinkHints` separately |
+| `domain` / `lookup_domain` | RDAP (`rdap.org`), live DNS (`A/AAAA/MX/NS/TXT/SPF/DMARC/CAA`), `crt.sh` CT logs, `robots.txt`/`llms.txt`/`security.txt`, page metadata | Distinguishes infrastructure configuration from corporate affiliation |
+| `email` / `lookup_email` | RFC syntax, role/disposable classification, domain MX/SPF/DMARC, Gravatar SHA-256, `keys.openpgp.org` | Never queries breach databases or private inbox providers |
+| `vin` / `lookup_vin` | Local ISO 3779 check-digit math + NHTSA vPIC decode + NHTSA Recalls + NHTSA Complaints | Notes that zero recalls never proves a clean title or accident history |
+| `phone` / `lookup_phone` | 100% local `libphonenumber-js/max` (E.164, country, line type, toll-free/VoIP, NANPA `555-01XX` fictional range check) | Zero network calls; never leaks numbers to third parties |
+| `address` / `lookup_address` | OSM Nominatim, US Census Geocoder, Open-Meteo Elevation, OSM Overpass nearby context | Strictly place & geography facts only — never returns resident names |
+| `photo` / `lookup_photo` | Local SHA-256, format/dimensions, `exifr` (EXIF/IPTC/XMP/GPS), PNG text chunks (AI generation hints), C2PA JUMBF marker detection | Local files stay on disk (`uploadedAnywhere: false`); flags GPS privacy risks |
+| `auto` / `lookup_auto` | Classifies local photo, image URL, email, `@handle`, VIN, phone, domain, address, or company and routes automatically | Reports detection confidence and reasoning on stderr |
+
+## Local MCP server
+
+`open-lookup mcp` starts a local stdio Model Context Protocol server exposing all 9 keyless tools (annotated with `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`) plus an explicit `deepsearch_escalate` tool.
+
+### Claude Code
+
+```bash
+claude mcp add open-lookup -- npx -y github:deepsearchapp/open-lookup mcp
+```
+
+### Codex CLI
+
+```bash
+codex mcp add open-lookup -- npx -y github:deepsearchapp/open-lookup mcp
+```
+
+### Cursor (`.cursor/mcp.json`) / Claude Desktop
+
+```json
+{
+  "mcpServers": {
+    "open-lookup": {
+      "command": "npx",
+      "args": ["-y", "github:deepsearchapp/open-lookup", "mcp"]
+    }
+  }
+}
+```
+
+## Agent Skills (`SKILL.md`)
+
+Four focused workflows live under [`skills/`](./skills):
+
+- [`skills/open-lookup/SKILL.md`](./skills/open-lookup/SKILL.md) — general public-source lookup & evidence citation rules
+- [`skills/company-due-diligence/SKILL.md`](./skills/company-due-diligence/SKILL.md) — corporate registry + domain/mail security audit
+- [`skills/identity-disambiguation/SKILL.md`](./skills/identity-disambiguation/SKILL.md) — anti-conflation playbook for handles and emails
+- [`skills/photo-provenance/SKILL.md`](./skills/photo-provenance/SKILL.md) — local EXIF/GPS/PNG/C2PA inspection workflow
+
+Install with the Skills CLI or copy directly into your agent's skills directory:
+
+```bash
+npx skills add deepsearchapp/open-lookup
+```
+
+Or install manually (replace `~/.claude/skills` with `~/.codex/skills`, `~/.cursor/skills`, or `~/.agents/skills`):
+
+```bash
+git clone --depth 1 https://github.com/deepsearchapp/open-lookup.git /tmp/open-lookup
+cp -R /tmp/open-lookup/skills/* ~/.claude/skills/
+```
+
+Agents reading this repository directly can also read [`AGENTS.md`](./AGENTS.md) and [`llms.txt`](./llms.txt), or run `open-lookup schema` to inspect the full JSON Schema of every command and output envelope.
+
+## TypeScript library
+
+```ts
+import { lookupCompany, lookupVin, lookupPhoto, lookupAuto } from "open-lookup";
+
+const company = await lookupCompany("Stripe", { domain: "stripe.com" });
+console.log(company.candidates);
+console.log(company.evidence);
+
+const vin = await lookupVin("1HGCM82633A004352");
+console.log(vin.data.vehicle, vin.data.recallsCount);
+
+const photo = await lookupPhoto("./sample.jpg");
+console.log(photo.data.c2pa, photo.data.exif.gps);
+```
+
+## Optional DeepSearch escalation
+
+`open-lookup` is complete and standalone on free public registries. When a task needs deeper public-source coverage that keyless registries cannot answer — full people dossiers, ported phone intelligence, web-wide reverse image appearances, or multi-step deep research — you can escalate explicitly:
+
+```bash
+# Try unmetered sandbox fixtures without an account
+npx -y github:deepsearchapp/open-lookup company "Ada Lovelace" --deep --sandbox --json
+
+# Or run live with a DeepSearch API key (https://deepsearch.app/api)
+export DEEPSEARCH_API_KEY="dsk_..."
+npx -y github:deepsearchapp/open-lookup email "someone@example.com" --deep --json
+```
+
+You can also connect DeepSearch's hosted OAuth 2.1 MCP server directly at `https://deepsearch.app/api/mcp` ([docs](https://deepsearch.app/ai/mcp)).
+
+## Responsible use & limits
+
+- **Public sources only:** `open-lookup` queries official public registries, DNS/RDAP, open platform APIs, and local files. It does not query breach dumps, private accounts, or hidden data.
+- **No resident scraping:** `address` returns place, geography, elevation, census tract, and nearby public features only.
+- **Not a consumer reporting agency:** Do not use `open-lookup` or DeepSearch for employment, housing, credit, or insurance decisions.
+- **Polite requests:** Requests identify themselves with a descriptive `User-Agent` and bounded timeouts.
+
+## Development
+
+```bash
+npm install
+npm run typecheck
+npm run build
+npm test
+node dist/cli.js doctor
+```
+
+## License
+
+[MIT](./LICENSE) — built and maintained by [DeepSearch](https://deepsearch.app).

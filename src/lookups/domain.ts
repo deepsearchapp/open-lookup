@@ -1,0 +1,581 @@
+import { Resolver } from "node:dns/promises";
+import { buildEscalationHint, EvidenceCollector } from "../core/evidence.js";
+import { errorMessage, fetchJson, fetchText, nowIso, receiptFromHttp } from "../core/http.js";
+import {
+  SCHEMA_VERSION,
+  type CandidateIdentity,
+  type LookupOptions,
+  type LookupResult,
+} from "../types.js";
+
+export interface DomainLookupData {
+  domain: string;
+  rdap: {
+    ldhName: string | null;
+    handle: string | null;
+    status: string[];
+    registrar: string | null;
+    createdAt: string | null;
+    updatedAt: string | null;
+    expiresAt: string | null;
+    nameservers: string[];
+  } | null;
+  dns: {
+    a: string[];
+    aaaa: string[];
+    mx: Array<{ exchange: string; priority: number }>;
+    ns: string[];
+    txt: string[];
+    caa: Array<{ critical: number; tag: string; value: string }>;
+    spf: string | null;
+    dmarc: string | null;
+    mailProviderHint: string | null;
+  };
+  certificates: {
+    totalObserved: number;
+    subdomainsSample: string[];
+    issuersSample: string[];
+  } | null;
+  webSignals: {
+    reachable: boolean;
+    finalUrl: string | null;
+    status: number | null;
+    title: string | null;
+    description: string | null;
+    canonicalUrl: string | null;
+    hasRobotsTxt: boolean;
+    hasLlmsTxt: boolean;
+    hasSecurityTxt: boolean;
+  };
+}
+
+export function normalizeDomain(input: string): string {
+  const trimmed = input.trim().toLowerCase();
+  if (/^https?:\/\//i.test(trimmed)) {
+    try {
+      return new URL(trimmed).hostname.toLowerCase().replace(/^www\./, "");
+    } catch {
+      // fall through
+    }
+  }
+  return trimmed
+    .replace(/^www\./, "")
+    .replace(/\/.*$/, "")
+    .replace(/:\d+$/, "")
+    .replace(/\.$/, "");
+}
+
+export function inferMailProvider(mxHosts: string[]): string | null {
+  const joined = mxHosts.join(" ").toLowerCase();
+  if (joined.includes("google.com") || joined.includes("googlemail.com")) return "Google Workspace";
+  if (joined.includes("outlook.com") || joined.includes("protection.outlook.com")) return "Microsoft 365";
+  if (joined.includes("protonmail.ch")) return "Proton Mail";
+  if (joined.includes("messagingengine.com")) return "Fastmail";
+  if (joined.includes("zoho.com") || joined.includes("zoho.eu")) return "Zoho Mail";
+  if (joined.includes("cloudflare.net")) return "Cloudflare Email Routing";
+  if (joined.includes("improvmx.com")) return "ImprovMX";
+  if (joined.includes("amazonses.com")) return "Amazon SES";
+  if (joined.includes("mimecast.com")) return "Mimecast";
+  if (joined.includes("pphosted.com")) return "Proofpoint";
+  return null;
+}
+
+interface RdapResponse {
+  ldhName?: string;
+  handle?: string;
+  status?: string[];
+  events?: Array<{ eventAction?: string; eventDate?: string }>;
+  nameservers?: Array<{ ldhName?: string }>;
+  entities?: Array<{
+    roles?: string[];
+    vcardArray?: [string, Array<[string, Record<string, unknown>, string, unknown]>];
+  }>;
+}
+
+interface CrtShRow {
+  name_value?: string;
+  issuer_name?: string;
+}
+
+export async function lookupDomain(
+  rawDomain: string,
+  options: LookupOptions = {},
+): Promise<LookupResult<DomainLookupData>> {
+  const startedAt = Date.now();
+  const collector = new EvidenceCollector();
+  const domain = normalizeDomain(rawDomain);
+  const warnings: string[] = [];
+  const unknowns: string[] = [
+    "RDAP privacy redaction hides beneficial domain ownership for most modern registrations.",
+    "DNS and CT logs show infrastructure configuration, not corporate affiliation or site trustworthiness.",
+  ];
+
+  if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/.test(domain)) {
+    warnings.push(`"${rawDomain}" does not look like a valid DNS domain name.`);
+    return {
+      schemaVersion: SCHEMA_VERSION,
+      kind: "domain",
+      query: rawDomain,
+      normalizedQuery: domain,
+      retrievedAt: nowIso(),
+      mode: "free-public",
+      status: "error",
+      summary: `Invalid domain name "${rawDomain}".`,
+      candidates: [],
+      data: emptyDomainData(domain),
+      warnings,
+      unknowns,
+      evidence: [],
+      meta: collector.meta(startedAt),
+    };
+  }
+
+  const evidenceIds: string[] = [];
+
+  // Run RDAP, DNS, crt.sh, and web signals in parallel
+  const [rdapResult, dnsResult, crtResult, webResult] = await Promise.all([
+    queryRdap(domain, collector, options),
+    queryDns(domain, collector),
+    queryCrtSh(domain, collector, options),
+    queryWebSignals(domain, collector, options),
+  ]);
+
+  if (rdapResult.evId) evidenceIds.push(rdapResult.evId);
+  if (dnsResult.evId) evidenceIds.push(dnsResult.evId);
+  if (crtResult.evId) evidenceIds.push(crtResult.evId);
+  evidenceIds.push(...webResult.evIds);
+
+  const hasAnySignal =
+    Boolean(rdapResult.data) ||
+    dnsResult.data.a.length > 0 ||
+    dnsResult.data.aaaa.length > 0 ||
+    dnsResult.data.mx.length > 0 ||
+    dnsResult.data.ns.length > 0 ||
+    webResult.data.reachable;
+
+  if (dnsResult.data.mx.length > 0 && !dnsResult.data.spf) {
+    warnings.push("Domain has MX records but no SPF (v=spf1) TXT record was found.");
+  }
+  if (dnsResult.data.mx.length > 0 && !dnsResult.data.dmarc) {
+    warnings.push("Domain has MX records but no DMARC (_dmarc) TXT record was found.");
+  }
+
+  const signals: string[] = [];
+  if (rdapResult.data?.registrar) signals.push(`Registrar: ${rdapResult.data.registrar}`);
+  if (rdapResult.data?.createdAt) signals.push(`Created: ${rdapResult.data.createdAt.slice(0, 10)}`);
+  if (dnsResult.data.mailProviderHint) signals.push(`Mail: ${dnsResult.data.mailProviderHint}`);
+  if (dnsResult.data.spf) signals.push("SPF present");
+  if (dnsResult.data.dmarc) signals.push("DMARC present");
+  if (webResult.data.hasLlmsTxt) signals.push("Publishes /llms.txt");
+  if (webResult.data.hasSecurityTxt) signals.push("Publishes /.well-known/security.txt");
+  if (crtResult.data && crtResult.data.subdomainsSample.length > 0) {
+    signals.push(`${crtResult.data.subdomainsSample.length} CT subdomain sample(s)`);
+  }
+
+  const candidates: CandidateIdentity[] = hasAnySignal
+    ? [
+        {
+          id: `domain:${domain}`,
+          label: webResult.data.title ? `${domain} (${webResult.data.title})` : domain,
+          kind: "domain",
+          confidence: 0.96,
+          summary: [
+            rdapResult.data?.registrar ? `Registrar ${rdapResult.data.registrar}` : null,
+            rdapResult.data?.createdAt ? `registered ${rdapResult.data.createdAt.slice(0, 10)}` : null,
+            dnsResult.data.mailProviderHint ? `mail via ${dnsResult.data.mailProviderHint}` : null,
+            webResult.data.reachable ? `HTTP ${webResult.data.status}` : "web unreachable",
+          ]
+            .filter(Boolean)
+            .join(" · "),
+          identifiers: {
+            domain,
+            registrar: rdapResult.data?.registrar ?? null,
+            createdAt: rdapResult.data?.createdAt ?? null,
+            expiresAt: rdapResult.data?.expiresAt ?? null,
+            ipv4Count: dnsResult.data.a.length,
+            mxCount: dnsResult.data.mx.length,
+            hasSpf: Boolean(dnsResult.data.spf),
+            hasDmarc: Boolean(dnsResult.data.dmarc),
+            hasLlmsTxt: webResult.data.hasLlmsTxt,
+          },
+          signals,
+          evidenceIds,
+          url: webResult.data.finalUrl ?? `https://${domain}`,
+        },
+      ]
+    : [];
+
+  return {
+    schemaVersion: SCHEMA_VERSION,
+    kind: "domain",
+    query: rawDomain,
+    normalizedQuery: domain,
+    retrievedAt: nowIso(),
+    mode: "free-public",
+    status: hasAnySignal ? "ok" : "not_found",
+    summary: hasAnySignal
+      ? `${domain}: ${[
+          rdapResult.data?.registrar ? `registrar ${rdapResult.data.registrar}` : null,
+          rdapResult.data?.createdAt ? `created ${rdapResult.data.createdAt.slice(0, 10)}` : null,
+          dnsResult.data.a.length ? `${dnsResult.data.a.length} A record(s)` : null,
+          dnsResult.data.mailProviderHint ? `mail ${dnsResult.data.mailProviderHint}` : null,
+          webResult.data.hasLlmsTxt ? "llms.txt found" : null,
+        ]
+          .filter(Boolean)
+          .join(", ")}.`
+      : `No active RDAP, DNS, or HTTP records found for "${domain}".`,
+    candidates,
+    data: {
+      domain,
+      rdap: rdapResult.data,
+      dns: dnsResult.data,
+      certificates: crtResult.data,
+      webSignals: webResult.data,
+    },
+    warnings,
+    unknowns,
+    evidence: collector.list(options.maxEvidence),
+    escalation: buildEscalationHint({
+      reason: "For full company & entity research connected to this domain, escalate to DeepSearch.",
+      command: `open-lookup company "${domain}" --deep`,
+    }),
+    meta: collector.meta(startedAt),
+  };
+}
+
+async function queryRdap(
+  domain: string,
+  collector: EvidenceCollector,
+  options: LookupOptions,
+): Promise<{ data: DomainLookupData["rdap"]; evId: string | null }> {
+  const url = `https://rdap.org/domain/${encodeURIComponent(domain)}`;
+  collector.recordQuery("rdap");
+  try {
+    const res = await fetchJson<RdapResponse>(url, options);
+    if (!res.ok || !res.data) {
+      if (res.status === 404) {
+        collector.recordSuccess("rdap");
+        return { data: null, evId: null };
+      }
+      collector.recordFailure("rdap", `HTTP ${res.status}`);
+      return { data: null, evId: null };
+    }
+    collector.recordSuccess("rdap");
+    const events = res.data.events ?? [];
+    const findEvent = (action: string) =>
+      events.find((e) => e.eventAction?.toLowerCase() === action)?.eventDate ?? null;
+
+    let registrar: string | null = null;
+    for (const ent of res.data.entities ?? []) {
+      if (ent.roles?.includes("registrar") && Array.isArray(ent.vcardArray?.[1])) {
+        const fn = ent.vcardArray[1].find((item) => item[0] === "fn");
+        if (fn && typeof fn[3] === "string") {
+          registrar = fn[3];
+          break;
+        }
+      }
+    }
+
+    const rdapData: DomainLookupData["rdap"] = {
+      ldhName: res.data.ldhName ?? domain,
+      handle: res.data.handle ?? null,
+      status: res.data.status ?? [],
+      registrar,
+      createdAt: findEvent("registration"),
+      updatedAt: findEvent("last changed"),
+      expiresAt: findEvent("expiration"),
+      nameservers: (res.data.nameservers ?? [])
+        .map((n) => n.ldhName)
+        .filter((n): n is string => Boolean(n)),
+    };
+
+    const evId = collector.add(
+      receiptFromHttp(
+        "rdap",
+        res,
+        "official",
+        `${rdapData.registrar ?? "registrar redacted"}, created ${rdapData.createdAt?.slice(0, 10) ?? "unknown"}`,
+      ),
+    );
+    return { data: rdapData, evId };
+  } catch (err) {
+    collector.recordFailure("rdap", errorMessage(err));
+    return { data: null, evId: null };
+  }
+}
+
+export async function queryDns(
+  domain: string,
+  collector: EvidenceCollector,
+): Promise<{ data: DomainLookupData["dns"]; evId: string | null }> {
+  collector.recordQuery("dns");
+  const resolver = new Resolver();
+  const [aRes, aaaaRes, mxRes, nsRes, txtRes, dmarcRes, caaRes] = await Promise.allSettled([
+    resolver.resolve4(domain),
+    resolver.resolve6(domain),
+    resolver.resolveMx(domain),
+    resolver.resolveNs(domain),
+    resolver.resolveTxt(domain),
+    resolver.resolveTxt(`_dmarc.${domain}`),
+    resolver.resolveCaa(domain),
+  ]);
+
+  const a = aRes.status === "fulfilled" ? aRes.value : [];
+  const aaaa = aaaaRes.status === "fulfilled" ? aaaaRes.value : [];
+  const mx =
+    mxRes.status === "fulfilled"
+      ? [...mxRes.value].sort((x, y) => x.priority - y.priority)
+      : [];
+  const ns = nsRes.status === "fulfilled" ? nsRes.value : [];
+  const txt = txtRes.status === "fulfilled" ? txtRes.value.map((parts) => parts.join("")) : [];
+  const dmarcList =
+    dmarcRes.status === "fulfilled" ? dmarcRes.value.map((parts) => parts.join("")) : [];
+  const caa =
+    caaRes.status === "fulfilled"
+      ? caaRes.value.map((item) => ({
+          critical: item.critical,
+          tag: item.issue ? "issue" : item.issuewild ? "issuewild" : item.iodef ? "iodef" : "other",
+          value: item.issue ?? item.issuewild ?? item.iodef ?? "",
+        }))
+      : [];
+
+  const spf = txt.find((record) => record.toLowerCase().startsWith("v=spf1")) ?? null;
+  const dmarc = dmarcList.find((record) => record.toLowerCase().startsWith("v=dmarc1")) ?? null;
+  const mailProviderHint = inferMailProvider(mx.map((m) => m.exchange));
+
+  const anyRecord = a.length + aaaa.length + mx.length + ns.length + txt.length > 0;
+  collector.recordSuccess("dns");
+
+  const evId = anyRecord
+    ? collector.add({
+        source: "dns",
+        url: `dns://${domain}`,
+        fetchedAt: nowIso(),
+        method: "dns",
+        confidence: "official",
+        excerpt: `A=${a.length}, AAAA=${aaaa.length}, MX=${mx.length}, NS=${ns.length}, SPF=${Boolean(spf)}, DMARC=${Boolean(dmarc)}`,
+      })
+    : null;
+
+  return {
+    data: {
+      a,
+      aaaa,
+      mx,
+      ns,
+      txt: txt.slice(0, 20),
+      caa,
+      spf,
+      dmarc,
+      mailProviderHint,
+    },
+    evId,
+  };
+}
+
+async function queryCrtSh(
+  domain: string,
+  collector: EvidenceCollector,
+  options: LookupOptions,
+): Promise<{ data: DomainLookupData["certificates"]; evId: string | null }> {
+  const url = `https://crt.sh/?q=${encodeURIComponent(`%.${domain}`)}&output=json`;
+  collector.recordQuery("crt-sh");
+  try {
+    const res = await fetchJson<CrtShRow[]>(url, {
+      ...options,
+      timeoutMs: Math.min(options.timeoutMs ?? 3_500, 3_500),
+      maxBytes: 1_500_000,
+    });
+    if (!res.ok || !Array.isArray(res.data)) {
+      collector.recordFailure("crt-sh", `HTTP ${res.status}`);
+      return { data: null, evId: null };
+    }
+    collector.recordSuccess("crt-sh");
+    const subdomains = new Set<string>();
+    const issuers = new Set<string>();
+    for (const row of res.data) {
+      if (row.name_value) {
+        for (const name of row.name_value.split("\n")) {
+          const clean = name.trim().toLowerCase().replace(/^\*\./, "");
+          if (clean && (clean === domain || clean.endsWith(`.${domain}`))) {
+            subdomains.add(clean);
+          }
+        }
+      }
+      if (row.issuer_name) {
+        const cnMatch = /CN=([^,]+)/i.exec(row.issuer_name);
+        issuers.add(cnMatch ? cnMatch[1]!.trim() : row.issuer_name.slice(0, 60));
+      }
+    }
+    const subdomainsSample = [...subdomains].sort().slice(0, 25);
+    const issuersSample = [...issuers].slice(0, 8);
+    const evId = collector.add(
+      receiptFromHttp(
+        "crt-sh",
+        res,
+        "verified",
+        `${res.data.length} CT log entry(s), ${subdomains.size} unique host(s)`,
+      ),
+    );
+    return {
+      data: {
+        totalObserved: res.data.length,
+        subdomainsSample,
+        issuersSample,
+      },
+      evId,
+    };
+  } catch (err) {
+    collector.recordFailure("crt-sh", errorMessage(err));
+    return { data: null, evId: null };
+  }
+}
+
+async function queryWebSignals(
+  domain: string,
+  collector: EvidenceCollector,
+  options: LookupOptions,
+): Promise<{ data: DomainLookupData["webSignals"]; evIds: string[] }> {
+  const baseUrl = `https://${domain}`;
+  const evIds: string[] = [];
+  const shortOpts: LookupOptions = {
+    ...options,
+    timeoutMs: Math.min(options.timeoutMs ?? 6_000, 6_000),
+  };
+
+  collector.recordQuery("web-head");
+  const [homeRes, robotsRes, llmsRes, securityRes] = await Promise.allSettled([
+    fetchText(baseUrl, { ...shortOpts, maxBytes: 200_000 }),
+    fetchText(`${baseUrl}/robots.txt`, { ...shortOpts, method: "HEAD" }),
+    fetchText(`${baseUrl}/llms.txt`, { ...shortOpts, method: "HEAD" }),
+    fetchText(`${baseUrl}/.well-known/security.txt`, { ...shortOpts, method: "HEAD" }),
+  ]);
+
+  let reachable = false;
+  let finalUrl: string | null = null;
+  let status: number | null = null;
+  let title: string | null = null;
+  let description: string | null = null;
+  let canonicalUrl: string | null = null;
+
+  if (homeRes.status === "fulfilled") {
+    collector.recordSuccess("web-head");
+    reachable = homeRes.value.status > 0 && homeRes.value.status < 500;
+    finalUrl = homeRes.value.finalUrl;
+    status = homeRes.value.status;
+    if (homeRes.value.contentType.includes("html") || homeRes.value.text.includes("<title")) {
+      title = extractHtmlTitle(homeRes.value.text);
+      description = extractMetaContent(homeRes.value.text, "description") ?? extractMetaContent(homeRes.value.text, "og:description");
+      canonicalUrl = extractCanonicalLink(homeRes.value.text);
+    }
+    evIds.push(
+      collector.add(
+        receiptFromHttp(
+          "web-head",
+          homeRes.value,
+          "verified",
+          title ? `Title: "${title}"` : `HTTP ${homeRes.value.status}`,
+        ),
+      ),
+    );
+  } else {
+    collector.recordFailure("web-head", errorMessage(homeRes.reason));
+  }
+
+  const hasRobotsTxt = robotsRes.status === "fulfilled" && robotsRes.value.ok;
+  const hasLlmsTxt = llmsRes.status === "fulfilled" && llmsRes.value.ok;
+  const hasSecurityTxt = securityRes.status === "fulfilled" && securityRes.value.ok;
+
+  if (hasLlmsTxt && llmsRes.status === "fulfilled") {
+    evIds.push(
+      collector.add(
+        receiptFromHttp("well-known-llms", llmsRes.value, "official", "Publishes /llms.txt", "http-head"),
+      ),
+    );
+  }
+  if (hasSecurityTxt && securityRes.status === "fulfilled") {
+    evIds.push(
+      collector.add(
+        receiptFromHttp("well-known-security", securityRes.value, "official", "Publishes /.well-known/security.txt", "http-head"),
+      ),
+    );
+  }
+
+  return {
+    data: {
+      reachable,
+      finalUrl,
+      status,
+      title,
+      description,
+      canonicalUrl,
+      hasRobotsTxt,
+      hasLlmsTxt,
+      hasSecurityTxt,
+    },
+    evIds,
+  };
+}
+
+function extractHtmlTitle(html: string): string | null {
+  const match = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
+  return match ? decodeHtmlEntities(match[1]!).replace(/\s+/g, " ").trim().slice(0, 180) || null : null;
+}
+
+function extractMetaContent(html: string, name: string): string | null {
+  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const patterns = [
+    new RegExp(`<meta[^>]+(?:name|property)=["']${escaped}["'][^>]+content=["']([^"']+)["']`, "i"),
+    new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:name|property)=["']${escaped}["']`, "i"),
+  ];
+  for (const re of patterns) {
+    const m = re.exec(html);
+    if (m?.[1]) return decodeHtmlEntities(m[1]).replace(/\s+/g, " ").trim().slice(0, 260);
+  }
+  return null;
+}
+
+function extractCanonicalLink(html: string): string | null {
+  const m = /<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i.exec(html);
+  return m?.[1]?.trim() ?? null;
+}
+
+function decodeHtmlEntities(str: string): string {
+  return str
+    .replace(/&amp;/g, "&")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&#x27;/g, "'");
+}
+
+function emptyDomainData(domain: string): DomainLookupData {
+  return {
+    domain,
+    rdap: null,
+    dns: {
+      a: [],
+      aaaa: [],
+      mx: [],
+      ns: [],
+      txt: [],
+      caa: [],
+      spf: null,
+      dmarc: null,
+      mailProviderHint: null,
+    },
+    certificates: null,
+    webSignals: {
+      reachable: false,
+      finalUrl: null,
+      status: null,
+      title: null,
+      description: null,
+      canonicalUrl: null,
+      hasRobotsTxt: false,
+      hasLlmsTxt: false,
+      hasSecurityTxt: false,
+    },
+  };
+}

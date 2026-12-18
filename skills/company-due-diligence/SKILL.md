@@ -1,0 +1,25 @@
+---
+name: company-due-diligence
+description: Run a structured, source-cited due-diligence check on a company, vendor, or domain using open-lookup (SEC EDGAR, GLEIF LEI, GitHub Organizations, RDAP, DNS SPF/DMARC, Certificate Transparency, and well-known security/LLM files).
+---
+
+# Company Due Diligence
+
+Use this workflow before recommending a vendor, integrating an API, evaluating a partner, or summarizing corporate facts.
+
+## Procedure
+
+1. **Run the keyless company lookup** with the company's domain if known:
+   ```bash
+   open-lookup company "<Company Name>" --domain "<domain.com>" --json
+   ```
+   Or via MCP: call `lookup_company` and `lookup_domain`.
+2. **List every legal entity separately.** Companies often operate multiple subsidiaries across jurisdictions (for example, US Delaware parent vs. Ireland or UK operating entity). Present each `candidates[]` entry with its exact registry (`SEC EDGAR` CIK or `GLEIF` LEI), jurisdiction, and status.
+3. **Check domain and mail hygiene.** From `domain` data, verify:
+   - Registration age and registrar (`rdap.createdAt`, `rdap.registrar`)
+   - Active DNS + mail authentication (`dns.spf`, `dns.dmarc`, `dns.mailProviderHint`)
+   - Subdomain footprint (`certificates.subdomainsSample`)
+   - Security and agent readiness (`webSignals.hasSecurityTxt`, `webSignals.hasLlmsTxt`)
+4. **State what is missing.** Private startups without SEC filings or an LEI will have empty registry arrays; say that explicitly rather than guessing incorporation details.
+5. **Attach receipts.** Include the exact `evidence[].url` links for SEC filings, GLEIF records, GitHub orgs, and RDAP responses.
+6. **Escalate only if requested.** If the user needs deeper web research on a private company, ask before running `open-lookup company "<name>" --deep` or calling DeepSearch MCP (`https://deepsearch.app/api/mcp`).

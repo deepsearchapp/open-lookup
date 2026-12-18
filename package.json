@@ -1,0 +1,85 @@
+{
+  "name": "open-lookup",
+  "version": "0.1.0",
+  "description": "Zero-API-key public entity lookup CLI, local MCP server, and Agent Skills for AI agents — company, handle, domain, email, VIN, phone, address, and photo provenance with source receipts.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./mcp": {
+      "types": "./dist/mcp/server.d.ts",
+      "import": "./dist/mcp/server.js"
+    }
+  },
+  "bin": {
+    "open-lookup": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "skills",
+    "AGENTS.md",
+    "llms.txt",
+    "README.md",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=20.9.0"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json && node scripts/chmod-cli.mjs",
+    "prepare": "npm run build",
+    "typecheck": "tsc -p tsconfig.test.json --noEmit",
+    "test": "rm -rf .test-dist && tsc -p tsconfig.test.json && node --test .test-dist/tests/*.test.js",
+    "clean": "rm -rf dist .test-dist",
+    "prepublishOnly": "npm run clean && npm run build && npm test"
+  },
+  "keywords": [
+    "ai-agent",
+    "agent-tools",
+    "agent-skills",
+    "mcp",
+    "mcp-server",
+    "cli",
+    "osint",
+    "public-records",
+    "entity-resolution",
+    "company-lookup",
+    "vin-lookup",
+    "domain-lookup",
+    "exif",
+    "c2pa",
+    "provenance",
+    "deepsearch"
+  ],
+  "license": "MIT",
+  "author": {
+    "name": "DeepSearch (RELOAD TECHNOLOGIES - FZCO)",
+    "email": "support@deepsearch.app",
+    "url": "https://deepsearch.app"
+  },
+  "homepage": "https://github.com/deepsearchapp/open-lookup#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/deepsearchapp/open-lookup.git"
+  },
+  "bugs": {
+    "url": "https://github.com/deepsearchapp/open-lookup/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "exifr": "^7.1.3",
+    "libphonenumber-js": "^1.13.19",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3"
+  }
+}

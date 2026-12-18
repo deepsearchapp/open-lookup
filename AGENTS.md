@@ -1,0 +1,43 @@
+# AGENTS.md — Operating Guide for `open-lookup`
+
+`open-lookup` is an MIT-licensed, zero-API-key public entity lookup CLI, TypeScript library, local stdio MCP server, and Agent Skills bundle built by [DeepSearch](https://deepsearch.app).
+
+## Fast orientation for coding & research agents
+
+- **Zero keys required:** Every default lookup queries free official public registries/APIs or runs 100% locally (`phone`, `photo`, VIN ISO 3779 check-digit).
+- **Inspect schemas deterministically:** Run `open-lookup schema` or `open-lookup schema <command>` to inspect exact JSON Schemas for inputs and the `LookupResult` envelope.
+- **Lowest-token CLI output:** Pass `--compact` for single-line minified JSON on stdout (diagnostics go to stderr).
+- **MCP mode:** Run `open-lookup mcp` to expose all 9 keyless tools plus `deepsearch_escalate` over stdio.
+
+## Architecture
+
+- `src/types.ts` — Canonical `LookupResult<T>`, `CandidateIdentity`, `EvidenceReceipt`, and option types.
+- `src/core/http.ts` — Timeout-bounded native `fetch` wrapper with descriptive `User-Agent` and SHA-256 response digests.
+- `src/core/evidence.ts` — Deduplicating `EvidenceCollector` (`ev_1..ev_n`) and source status tracker.
+- `src/core/detect.ts` — Smart entity classifier for `open-lookup auto`.
+- `src/core/format.ts` — Markdown, pretty JSON, and compact JSON formatters.
+- `src/core/schemas.ts` — Self-describing JSON Schema generator.
+- `src/lookups/*.ts` — Independent lookup modules (`company`, `handle`, `domain`, `email`, `vin`, `phone`, `address`, `photo`, `auto`).
+- `src/deepsearch/client.ts` — Optional escalation client for DeepSearch's public API (`DEEPSEARCH_API_KEY` or unmetered `--sandbox`).
+- `src/mcp/server.ts` — `@modelcontextprotocol/sdk` stdio MCP server (`McpServer` + `StdioServerTransport`).
+- `src/cli.ts` — CLI entry point (`bin: open-lookup`).
+- `skills/*/SKILL.md` — Installable Agent Skills following the `SKILL.md` standard.
+
+## Engineering & product invariants
+
+1. **Zero native addons:** Keep runtime dependencies pure JS/TS so `npx` works across macOS, Linux, Windows, and containers without `node-gyp`.
+2. **Never silently merge identities:** Distinct corporate jurisdictions (`company`) and distinct platform accounts (`handle`) must remain separate items in `candidates[]`.
+3. **Every claim needs a receipt:** Attach an `EvidenceReceipt` (source, URL, timestamp, method, confidence, SHA-256 when available) for every retrieved source.
+4. **Explicit `unknowns[]`:** Always state what public sources cannot prove (e.g., no NHTSA recalls ≠ clean title; matching username ≠ same human; no EXIF/C2PA ≠ unedited photo).
+5. **Place-only address policy:** `lookupAddress` must never fetch, infer, or return resident or homeowner names.
+6. **Local photo privacy:** `lookupPhoto` must never upload a local file to any remote endpoint.
+7. **No accidental spend:** Never invoke DeepSearch's API unless the caller explicitly sets `--deep` or calls `deepsearch_escalate`.
+
+## Development commands
+
+```bash
+npm run typecheck   # strict tsc check across src + tests
+npm run build       # compile ESM + types to dist/ and chmod CLI
+npm test            # compile and run Node built-in test suite
+node dist/cli.js doctor --json
+```
