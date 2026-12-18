@@ -34,7 +34,7 @@ npx -y github:deepsearchapp/open-lookup vin 1HGCM82633A004352
 npx -y github:deepsearchapp/open-lookup photo ./image.jpg --json
 ```
 
-> Or install locally from source:
+> Using npm 12+ with git fetches restricted? Add `--allow-git=all` (`npx -y --allow-git=all github:deepsearchapp/open-lookup ...`), or install locally from source:
 > ```bash
 > git clone https://github.com/deepsearchapp/open-lookup.git
 > cd open-lookup && npm install && npm run build
