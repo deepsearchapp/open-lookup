@@ -1,0 +1,4 @@
+interface:
+  display_name: "Scam Check by DeepSearch"
+  short_description: "Inspect emails, texts, links and domain age"
+  default_prompt: "Use $scam-check to review this message for warning signs and suggest a safe way to verify it."

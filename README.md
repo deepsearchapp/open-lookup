@@ -86,18 +86,29 @@ codex mcp add open-lookup -- npx -y github:deepsearchapp/open-lookup mcp
 
 ## Agent Skills (`SKILL.md`)
 
-Four focused workflows live under [`skills/`](./skills):
+Five focused workflows live under [`skills/`](./skills):
 
 - [`skills/open-lookup/SKILL.md`](./skills/open-lookup/SKILL.md) — general public-source lookup & evidence citation rules
 - [`skills/company-due-diligence/SKILL.md`](./skills/company-due-diligence/SKILL.md) — corporate registry + domain/mail security audit
 - [`skills/identity-disambiguation/SKILL.md`](./skills/identity-disambiguation/SKILL.md) — anti-conflation playbook for handles and emails
 - [`skills/photo-provenance/SKILL.md`](./skills/photo-provenance/SKILL.md) — local EXIF/GPS/PNG/C2PA inspection workflow
+- [`skills/scam-check/SKILL.md`](./skills/scam-check/SKILL.md) — review suspicious emails, texts and URLs locally, with an optional domain age check
 
 Install with the Skills CLI or copy directly into your agent's skills directory:
 
 ```bash
 npx skills add deepsearchapp/open-lookup
 ```
+
+To install only Scam Check, run `npx skills add deepsearchapp/open-lookup --skill scam-check`. Try asking “This text says I owe a redelivery fee. Should I open the link?”
+
+The skill also works directly from a checkout with Node 20.9+ and no dependencies.
+
+```sh
+printf '%s' 'Final notice! Pay the delivery fee at https://bit.ly/example' | node skills/scam-check/scripts/check.mjs text
+```
+
+The local helper flags English message patterns and shows the host without opening the link. It cannot authenticate a sender or rule out fraud. Only the optional `domain` mode uses the network. It looks up the registry through IANA and sends the bare domain to that registry. Redact sensitive material before sharing it with an agent.
 
 Or install manually (replace `~/.claude/skills` with `~/.codex/skills`, `~/.cursor/skills`, or `~/.agents/skills`):
 
