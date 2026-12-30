@@ -1,4 +1,4 @@
-import { buildEscalationHint, EvidenceCollector } from "../core/evidence.js";
+import { buildEscalationHint, EvidenceCollector, capEvidence } from "../core/evidence.js";
 import { errorMessage, fetchJson, fetchText, nowIso, receiptFromHttp, sha256Hex } from "../core/http.js";
 import {
   SCHEMA_VERSION,
@@ -260,7 +260,7 @@ export async function lookupEmail(
     },
   ];
 
-  return {
+  return capEvidence({
     schemaVersion: SCHEMA_VERSION,
     kind: "email",
     query: rawEmail,
@@ -304,11 +304,11 @@ export async function lookupEmail(
     },
     warnings,
     unknowns,
-    evidence: collector.list(options.maxEvidence),
+    evidence: collector.list(),
     escalation: buildEscalationHint({
       reason: "For public profiles and sourced person research linked to this email, escalate to DeepSearch.",
       command: `open-lookup email "${normalized}" --deep`,
     }),
     meta: collector.meta(startedAt),
-  };
+  }, options.maxEvidence);
 }

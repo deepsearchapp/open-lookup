@@ -21,6 +21,39 @@ describe("CLI subprocess integration", () => {
   });
 });
 
+describe("CLI errors and evidence limits", () => {
+  async function fails(...args: string[]): Promise<string> {
+    try {
+      await execFileAsync(process.execPath, [CLI_PATH, ...args]);
+    } catch (err) {
+      const { code, stderr } = err as { code: number; stderr: string };
+      assert.equal(code, 2);
+      return stderr;
+    }
+    throw new Error("Expected a usage error");
+  }
+
+  it("names an unknown command with or without input", async () => {
+    assert.match(await fails("compnay"), /unknown command "compnay"/);
+    assert.match(await fails("compnay", "Apple"), /unknown command "compnay"/);
+    assert.match(await fails("company"), /missing input for "company"/);
+  });
+
+  it("names a flag that is missing its value", async () => {
+    assert.match(await fails("company", "Apple", "--limit"), /Missing value for --limit/);
+  });
+
+  it("cites only the receipts kept by --max-evidence", async () => {
+    const args = [CLI_PATH, "phone", "+1 415 555 0100", "--compact"];
+    const full = JSON.parse((await execFileAsync(process.execPath, args)).stdout);
+    assert.deepEqual(full.candidates[0].evidenceIds, ["ev_1"]);
+    const capped = JSON.parse((await execFileAsync(process.execPath, [...args, "--max-evidence", "0"])).stdout);
+    assert.deepEqual(capped.evidence, []);
+    assert.deepEqual(capped.candidates[0].evidenceIds, []);
+    assert.match(capped.warnings.at(-1), /omitted 1 receipt/);
+  });
+});
+
 describe("MCP stdio server integration", () => {
   it("initializes, lists all 10 tools, and executes lookup_phone over JSON-RPC stdio", async () => {
     const child = spawn(process.execPath, [CLI_PATH, "mcp"], {

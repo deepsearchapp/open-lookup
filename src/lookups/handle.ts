@@ -1,4 +1,4 @@
-import { buildEscalationHint, EvidenceCollector } from "../core/evidence.js";
+import { buildEscalationHint, EvidenceCollector, capEvidence } from "../core/evidence.js";
 import { errorMessage, fetchJson, fetchText, nowIso, receiptFromHttp } from "../core/http.js";
 import {
   SCHEMA_VERSION,
@@ -152,7 +152,7 @@ export async function lookupHandle(
       ? `Found ${found.length} distinct public profile(s) for "${normalized}" across ${platforms.length} platform(s): ${found.map((f) => f.platform).join(", ")}.${crossLinkHints.length > 0 ? ` ${crossLinkHints.length} cross-link domain hint(s).` : ""}`
       : `No public profiles found for "${normalized}" across ${platforms.length} checked platform(s).`;
 
-  return {
+  return capEvidence({
     schemaVersion: SCHEMA_VERSION,
     kind: "handle",
     query: rawHandle,
@@ -171,13 +171,13 @@ export async function lookupHandle(
     },
     warnings,
     unknowns,
-    evidence: collector.list(options.maxEvidence),
+    evidence: collector.list(),
     escalation: buildEscalationHint({
       reason: "For broader social coverage and disambiguated person dossiers, escalate to DeepSearch.",
       command: `open-lookup handle "${normalized}" --deep`,
     }),
     meta: collector.meta(startedAt),
-  };
+  }, options.maxEvidence);
 }
 
 async function queryPlatform(

@@ -1,7 +1,7 @@
 import { readFile, stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import exifr from "exifr";
-import { buildEscalationHint, EvidenceCollector } from "../core/evidence.js";
+import { buildEscalationHint, EvidenceCollector, capEvidence } from "../core/evidence.js";
 import { errorMessage, fetchBytes, nowIso, sha256Hex } from "../core/http.js";
 import {
   SCHEMA_VERSION,
@@ -289,7 +289,7 @@ export async function lookupPhoto(
       });
     } catch (err) {
       collector.recordFailure("photo-http-fetch", errorMessage(err));
-      return {
+      return capEvidence({
         schemaVersion: SCHEMA_VERSION,
         kind: "photo",
         query: target,
@@ -302,9 +302,9 @@ export async function lookupPhoto(
         data: emptyPhotoData("remote-url"),
         warnings,
         unknowns,
-        evidence: collector.list(options.maxEvidence),
+        evidence: collector.list(),
         meta: collector.meta(startedAt),
-      };
+      }, options.maxEvidence);
     }
   } else {
     const absPath = resolve(trimmed);
@@ -330,7 +330,7 @@ export async function lookupPhoto(
       });
     } catch (err) {
       collector.recordFailure("photo-local-file", errorMessage(err));
-      return {
+      return capEvidence({
         schemaVersion: SCHEMA_VERSION,
         kind: "photo",
         query: target,
@@ -343,9 +343,9 @@ export async function lookupPhoto(
         data: emptyPhotoData("local-file"),
         warnings,
         unknowns,
-        evidence: collector.list(options.maxEvidence),
+        evidence: collector.list(),
         meta: collector.meta(startedAt),
-      };
+      }, options.maxEvidence);
     }
   }
 
@@ -486,7 +486,7 @@ export async function lookupPhoto(
     url: isRemote ? canonicalUrl : undefined,
   };
 
-  return {
+  return capEvidence({
     schemaVersion: SCHEMA_VERSION,
     kind: "photo",
     query: target,
@@ -511,13 +511,13 @@ export async function lookupPhoto(
     },
     warnings,
     unknowns,
-    evidence: collector.list(options.maxEvidence),
+    evidence: collector.list(),
     escalation: buildEscalationHint({
       reason: "To find where a public image appears across the open web, escalate to DeepSearch reverse image search (public appearances only, never facial recognition).",
       command: isRemote ? `open-lookup photo "${canonicalUrl}" --deep` : `open-lookup photo "<public-image-url>" --deep`,
     }),
     meta: collector.meta(startedAt),
-  };
+  }, options.maxEvidence);
 }
 
 function emptyPhotoData(sourceType: "local-file" | "remote-url"): PhotoLookupData {

@@ -1,4 +1,4 @@
-import { buildEscalationHint, EvidenceCollector } from "../core/evidence.js";
+import { buildEscalationHint, EvidenceCollector, capEvidence } from "../core/evidence.js";
 import { errorMessage, fetchJson, nowIso, receiptFromHttp } from "../core/http.js";
 import {
   SCHEMA_VERSION,
@@ -174,7 +174,7 @@ export async function lookupVin(
 
   if (!validation.lengthOk || !validation.charactersOk) {
     warnings.push("A valid VIN must be exactly 17 alphanumeric characters excluding I, O, and Q.");
-    return {
+    return capEvidence({
       schemaVersion: SCHEMA_VERSION,
       kind: "vin",
       query: rawVin,
@@ -195,9 +195,9 @@ export async function lookupVin(
       },
       warnings,
       unknowns,
-      evidence: collector.list(options.maxEvidence),
+      evidence: collector.list(),
       meta: collector.meta(startedAt),
-    };
+    }, options.maxEvidence);
   }
 
   if (!validation.checkDigitValid) {
@@ -375,7 +375,7 @@ export async function lookupVin(
       ? `${label} (VIN ${validation.normalized}) — ${recallsCount ?? "?"} NHTSA recall(s), ${complaintsCount ?? "?"} complaint(s).`
       : `VIN ${validation.normalized} passed format checks, but NHTSA vPIC returned no decoded make/model.`;
 
-  return {
+  return capEvidence({
     schemaVersion: SCHEMA_VERSION,
     kind: "vin",
     query: rawVin,
@@ -396,11 +396,11 @@ export async function lookupVin(
     },
     warnings,
     unknowns,
-    evidence: collector.list(options.maxEvidence),
+    evidence: collector.list(),
     escalation: buildEscalationHint({
       reason: "For full vehicle history synthesis, market value context, and sourced web records, escalate to DeepSearch.",
       command: `open-lookup vin ${validation.normalized} --deep`,
     }),
     meta: collector.meta(startedAt),
-  };
+  }, options.maxEvidence);
 }

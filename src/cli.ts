@@ -69,6 +69,13 @@ DeepSearch hosted MCP: ${DEEPSEARCH_MCP_ENDPOINT}
 Repository:            https://github.com/deepsearchapp/open-lookup
 `;
 
+const LOOKUP_COMMANDS = new Set([
+  "company", "handle", "username", "domain", "email", "vin", "phone", "address", "place", "photo", "image", "auto",
+]);
+const VALUE_FLAGS = new Set([
+  "--country", "--domain", "--platforms", "--limit", "--radius", "--timeout", "--max-evidence",
+]);
+
 export interface ParsedCliArgs {
   command: string | null;
   positional: string[];
@@ -149,6 +156,8 @@ export function parseCliArgs(argv: string[]): ParsedCliArgs {
       const n = Number(argv[++i]!);
       if (!Number.isInteger(n) || n < 0) throw new UsageError("--max-evidence must be a non-negative integer.");
       parsed.maxEvidence = n;
+    } else if (VALUE_FLAGS.has(token)) {
+      throw new UsageError(`Missing value for ${token}.`);
     } else if (token.startsWith("--")) {
       throw new UsageError(`Unknown flag: ${token}`);
     } else if (!parsed.command) {
@@ -266,6 +275,11 @@ export async function runCli(argv: string[]): Promise<number> {
 
   if (args.command === "doctor") {
     return runDoctor(args.format);
+  }
+
+  if (!LOOKUP_COMMANDS.has(args.command)) {
+    process.stderr.write(`Error: unknown command "${args.command}".\nRun "open-lookup --help" for available commands.\n`);
+    return 2;
   }
 
   const input = args.positional.join(" ").trim();
