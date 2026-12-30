@@ -1,4 +1,4 @@
-import type { EvidenceReceipt, LookupSourceFailure } from "../types.js";
+import type { EvidenceReceipt, LookupResult, LookupSourceFailure } from "../types.js";
 
 export class EvidenceCollector {
   private readonly items: EvidenceReceipt[] = [];
@@ -54,6 +54,26 @@ export class EvidenceCollector {
       sourcesFailed: [...this.failed],
     };
   }
+}
+
+/** Keep the first receipts and remove citations to the omitted ones, so every cited id resolves. */
+export function capEvidence<T>(result: LookupResult<T>, maxEvidence?: number): LookupResult<T> {
+  if (maxEvidence === undefined || !(maxEvidence >= 0) || result.evidence.length <= maxEvidence) return result;
+  const evidence = result.evidence.slice(0, maxEvidence);
+  const kept = new Set(evidence.map((receipt) => receipt.id));
+  const omitted = result.evidence.length - evidence.length;
+  return {
+    ...result,
+    candidates: result.candidates.map((candidate) => ({
+      ...candidate,
+      evidenceIds: candidate.evidenceIds.filter((id) => kept.has(id)),
+    })),
+    warnings: [
+      ...result.warnings,
+      `Evidence limit omitted ${omitted} receipt(s). Raise or remove it to see every source.`,
+    ],
+    evidence,
+  };
 }
 
 export function buildEscalationHint(input: {

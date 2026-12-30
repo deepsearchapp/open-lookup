@@ -1,5 +1,5 @@
 import { parsePhoneNumberFromString, type CountryCode } from "libphonenumber-js/max";
-import { buildEscalationHint, EvidenceCollector } from "../core/evidence.js";
+import { buildEscalationHint, EvidenceCollector, capEvidence } from "../core/evidence.js";
 import { nowIso } from "../core/http.js";
 import {
   SCHEMA_VERSION,
@@ -59,7 +59,7 @@ export async function lookupPhone(
       warnings.push("No '+' country prefix or --country code provided; pass e.g. --country US or include +1.");
     }
 
-    return {
+    return capEvidence({
       schemaVersion: SCHEMA_VERSION,
       kind: "phone",
       query: rawPhone,
@@ -88,13 +88,13 @@ export async function lookupPhone(
       },
       warnings,
       unknowns,
-      evidence: collector.list(options.maxEvidence),
+      evidence: collector.list(),
       escalation: buildEscalationHint({
         reason: "For carrier intelligence, spam signals, and public profile matches tied to a phone number, escalate to DeepSearch.",
         command: `open-lookup phone "${trimmed}" --deep`,
       }),
       meta: collector.meta(startedAt),
-    };
+    }, options.maxEvidence);
   }
 
   const valid = parsed.isValid();
@@ -160,7 +160,7 @@ export async function lookupPhone(
     evidenceIds: [evId],
   };
 
-  return {
+  return capEvidence({
     schemaVersion: SCHEMA_VERSION,
     kind: "phone",
     query: rawPhone,
@@ -189,11 +189,11 @@ export async function lookupPhone(
     },
     warnings,
     unknowns,
-    evidence: collector.list(options.maxEvidence),
+    evidence: collector.list(),
     escalation: buildEscalationHint({
       reason: "Public numbering plans do not reveal line owner, ported carrier, or public profiles.",
       command: `open-lookup phone "${e164}" --deep`,
     }),
     meta: collector.meta(startedAt),
-  };
+  }, options.maxEvidence);
 }

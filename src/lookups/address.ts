@@ -1,4 +1,4 @@
-import { buildEscalationHint, EvidenceCollector } from "../core/evidence.js";
+import { buildEscalationHint, EvidenceCollector, capEvidence } from "../core/evidence.js";
 import { errorMessage, fetchJson, nowIso, receiptFromHttp } from "../core/http.js";
 import {
   SCHEMA_VERSION,
@@ -214,7 +214,7 @@ export async function lookupAddress(
     ? `${primary.displayName} (${primary.latitude.toFixed(5)}, ${primary.longitude.toFixed(5)})${elevationRes?.meters !== null && elevationRes?.meters !== undefined ? ` · elevation ${Math.round(elevationRes.meters)}m` : ""}${censusRes?.data?.county ? ` · ${censusRes.data.county}` : ""}.`
     : `No place matches found in OpenStreetMap or US Census for "${trimmed}".`;
 
-  return {
+  return capEvidence({
     schemaVersion: SCHEMA_VERSION,
     kind: "address",
     query: rawAddress,
@@ -233,13 +233,13 @@ export async function lookupAddress(
     },
     warnings,
     unknowns,
-    evidence: collector.list(options.maxEvidence),
+    evidence: collector.list(),
     escalation: buildEscalationHint({
       reason: "For a full property & place report (still place-only, never resident names), escalate to DeepSearch.",
       command: `open-lookup address "${trimmed}" --deep`,
     }),
     meta: collector.meta(startedAt),
-  };
+  }, options.maxEvidence);
 }
 
 async function queryElevation(

@@ -1,4 +1,4 @@
-import { buildEscalationHint, EvidenceCollector } from "../core/evidence.js";
+import { buildEscalationHint, EvidenceCollector, capEvidence } from "../core/evidence.js";
 import { errorMessage, fetchJson, nowIso, receiptFromHttp } from "../core/http.js";
 import {
   SCHEMA_VERSION,
@@ -245,7 +245,7 @@ export async function lookupCompany(
       ? `Found ${secFilers.length} SEC filer(s), ${gleifEntities.length} GLEIF legal entity record(s), and ${githubOrgs.length} GitHub org(s) for "${trimmed}".`
       : `No SEC EDGAR, GLEIF LEI, or GitHub org records matched "${trimmed}".`;
 
-  return {
+  return capEvidence({
     schemaVersion: SCHEMA_VERSION,
     kind: "company",
     query: rawQuery,
@@ -264,13 +264,13 @@ export async function lookupCompany(
     },
     warnings,
     unknowns,
-    evidence: collector.list(options.maxEvidence),
+    evidence: collector.list(),
     escalation: buildEscalationHint({
       reason: "For private companies, executive context, and synthesized sourced dossiers across the open web, escalate to DeepSearch.",
       command: `open-lookup company "${trimmed}" --deep`,
     }),
     meta: collector.meta(startedAt),
-  };
+  }, options.maxEvidence);
 }
 
 interface GleifApiResponse {

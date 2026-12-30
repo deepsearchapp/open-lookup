@@ -1,5 +1,5 @@
 import { Resolver } from "node:dns/promises";
-import { buildEscalationHint, EvidenceCollector } from "../core/evidence.js";
+import { buildEscalationHint, EvidenceCollector, capEvidence } from "../core/evidence.js";
 import { errorMessage, fetchJson, fetchText, nowIso, receiptFromHttp } from "../core/http.js";
 import {
   SCHEMA_VERSION,
@@ -205,7 +205,7 @@ export async function lookupDomain(
       ]
     : [];
 
-  return {
+  return capEvidence({
     schemaVersion: SCHEMA_VERSION,
     kind: "domain",
     query: rawDomain,
@@ -234,13 +234,13 @@ export async function lookupDomain(
     },
     warnings,
     unknowns,
-    evidence: collector.list(options.maxEvidence),
+    evidence: collector.list(),
     escalation: buildEscalationHint({
       reason: "For full company & entity research connected to this domain, escalate to DeepSearch.",
       command: `open-lookup company "${domain}" --deep`,
     }),
     meta: collector.meta(startedAt),
-  };
+  }, options.maxEvidence);
 }
 
 async function queryRdap(
