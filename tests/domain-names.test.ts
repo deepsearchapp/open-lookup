@@ -70,7 +70,8 @@ describe("company lookup by web address", () => {
   const searched = async (t: TestContext, query: string, domain?: string) => {
     const net = mockNetwork(t);
     await lookupCompany(query, { domain, fetch: net.fetch });
-    return new URL(net.asked("api.gleif.org")[0]!).searchParams.get("filter[entity.legalName]");
+    const filters = [...new URL(net.asked("api.gleif.org")[0]!).searchParams];
+    return filters.find(([key]) => key.startsWith("filter[entity."))?.[1].split(",")[0];
   };
 
   it("searches for the name in the address", async (t) => {
