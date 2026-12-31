@@ -159,6 +159,13 @@ describe("lookupDomain", () => {
       throw new Error("fetch failed");
     };
     assert.equal((await lookupDomain("acme.example", { fetch: offline })).status, "not_found");
+    const noService: typeof fetch = async (input) => {
+      if (String(input).includes("rdap.org")) return jsonResp({ errorCode: 404, title: "No RDAP service is available for this resource" }, 404);
+      throw new Error("fetch failed");
+    };
+    const uncovered = await lookupDomain("acme.example", { fetch: noService });
+    assert.equal(uncovered.status, "partial");
+    assert.match(uncovered.summary, /Not checked: rdap \(no RDAP service for \.example\)\.$/);
     mockDns(t, {}, "ETIMEOUT");
     const partial = await lookupDomain("acme.example", { fetch: offline });
     assert.equal(partial.status, "partial");

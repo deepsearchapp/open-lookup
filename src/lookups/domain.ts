@@ -264,6 +264,11 @@ async function queryRdap(
   try {
     const res = await fetchJson<RdapResponse>(url, options);
     if (!res.ok || !res.data) {
+      if (res.text.includes("No RDAP service")) {
+        // rdap.org's own 404 for a TLD like .de or .io. It says nothing about the domain.
+        collector.recordFailure("rdap", `no RDAP service for .${domain.split(".").at(-1)}`);
+        return { data: null, evId: null };
+      }
       if (res.status === 404) {
         collector.recordSuccess("rdap");
         return { data: null, evId: null };
