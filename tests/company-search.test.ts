@@ -1,0 +1,122 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import { lookupCompany } from "../src/lookups/company.js";
+
+interface Entity {
+  name: string;
+  parent?: boolean;
+  also?: string;
+  formerly?: string;
+}
+
+const gleif = (entities: Entity[], total = entities.length) =>
+  new Response(JSON.stringify({
+    meta: { pagination: { total } },
+    data: entities.map(({ name, parent, also, formerly }) => ({
+      id: name,
+      attributes: {
+        lei: name,
+        entity: {
+          legalName: { name },
+          status: "ACTIVE",
+          otherNames: [
+            ...(also ? [{ name: also, type: "ALTERNATIVE_LANGUAGE_LEGAL_NAME" }] : []),
+            ...(formerly ? [{ name: formerly, type: "PREVIOUS_LEGAL_NAME" }] : []),
+          ],
+        },
+      },
+      relationships: parent ? { "ultimate-children": {} } : {},
+    })),
+  }));
+
+/** Answers without the network. "main" are the oldest current companies in GLEIF and "closest" the closest names. */
+async function search(
+  query: string,
+  { main = [], closest = [], total, filers = [], failing = false }: {
+    main?: Entity[];
+    closest?: Entity[];
+    total?: number;
+    filers?: Array<[ticker: string, title: string, cik: number]>;
+    failing?: boolean;
+  },
+) {
+  const urls: URL[] = [];
+  const fetch: typeof globalThis.fetch = async (input) => {
+    const url = new URL(String(input));
+    urls.push(url);
+    if (url.hostname === "api.gleif.org") {
+      if (!url.searchParams.has("filter[registration.status]")) return gleif(closest, total);
+      return failing ? new Response("", { status: 503 }) : gleif(main);
+    }
+    if (!url.pathname.endsWith("company_tickers.json")) return new Response("", { status: 404 });
+    return new Response(JSON.stringify(filers.map(([ticker, title, cik_str]) => ({ ticker, title, cik_str }))));
+  };
+  const result = await lookupCompany(query, { fetch });
+  return {
+    result,
+    names: result.data.gleifEntities.map(({ legalName }) => legalName),
+    filers: result.data.secFilers.map(({ title }) => title),
+    searched: urls.filter(({ hostname }) => hostname === "api.gleif.org").map(({ searchParams }) => searchParams.get("filter[entity.names]")),
+    githubPaths: urls.filter(({ hostname }) => hostname === "api.github.com").map(({ pathname }) => pathname),
+  };
+}
+
+const smallCompanies = ["ACME", "ACME FABRICS", "ACME EXPORTS", "ACME TREE", "ACME 12", "ACME INN"].map((name) => ({ name }));
+
+describe("company names in GLEIF", () => {
+  it("puts the main company of a group before small companies with a closer name", async () => {
+    const main = [{ name: "The Acme Company", parent: true }, { name: "Acme Bank LLC" }, { name: "Royal Acme N.V.", parent: true }];
+    const { names, result } = await search("Acme", { main, closest: smallCompanies, total: 413 });
+    assert.deepEqual(names, ["The Acme Company", "Royal Acme N.V.", "ACME", "Acme Bank LLC", "ACME FABRICS"]);
+    assert.ok(result.candidates[0]?.signals.includes("Parent company of a group"));
+    assert.match(result.warnings.join(), /GLEIF has 413 entities that match "Acme", and this shows 5/);
+  });
+
+  it("puts a company first if the query is its full legal name", async () => {
+    const main = [{ name: "Acme Motors S.r.l.", parent: true }, { name: "ACME S.R.L." }];
+    assert.equal((await search("Acme S.r.l.", { main })).names[0], "ACME S.R.L.");
+    assert.equal((await search("Acme", { main })).names[0], "Acme Motors S.r.l.");
+  });
+
+  it("finds a company by its name in another language, and puts former names lower", async () => {
+    const main = [{ name: "Moved Away Inc.", formerly: "Acme Cloud Inc." }, { name: "アクメ株式会社", also: "Acme Corporation" }];
+    const { names, result } = await search("Acme", { main, closest: [{ name: "Beta Acme Ltd" }] });
+    assert.deepEqual(names, ["アクメ株式会社", "Beta Acme Ltd", "Moved Away Inc."]);
+    assert.ok(result.candidates[0]?.signals.includes("Also known as: Acme Corporation"));
+    assert.ok(result.candidates[2]?.signals.includes("Formerly: Acme Cloud Inc."));
+  });
+
+  it("ignores accents and punctuation", async () => {
+    assert.equal((await search("Acmé", { main: [{ name: "Acme Tools" }, { name: "ACME, S.A." }] })).names[0], "ACME, S.A.");
+  });
+
+  it("does not pass on characters that have a meaning in a GLEIF filter", async () => {
+    assert.deepEqual((await search("Acme, Inc.", {})).searched, ["Acme  Inc.", "Acme  Inc."]);
+    assert.deepEqual((await search("!Acme", {})).searched, ["Acme,Acme.com", "Acme"]);
+  });
+
+  it("keeps the results of one search and reports the other if it fails", async () => {
+    const { names, result } = await search("Acme", { closest: [{ name: "ACME" }], failing: true });
+    assert.deepEqual(names, ["ACME"]);
+    assert.deepEqual(result.meta.sourcesFailed.filter(({ source }) => source === "gleif-lei"), [{ source: "gleif-lei", error: "HTTP 503" }]);
+  });
+});
+
+describe("company names in SEC EDGAR and GitHub", () => {
+  it("lists a company with several tickers once", async () => {
+    const filers: Array<[string, string, number]> = [["ACMA", "Acme Inc.", 1], ["ACMB", "Acme Inc.", 1], ["ACF", "Acme Foods Inc.", 2]];
+    assert.deepEqual((await search("Acme", { filers })).filers, ["Acme Inc.", "Acme Foods Inc."]);
+  });
+
+  it("matches whole words, without accents and punctuation", async () => {
+    const filers: Array<[string, string, number]> = [["PAC", "Pacmex Inc", 1], ["ACM", "ACME COM INC", 2]];
+    assert.deepEqual((await search("Acmé.com, Inc.", { filers })).filers, ["ACME COM INC"]);
+    assert.deepEqual((await search("Acme", { filers })).filers, ["ACME COM INC"]);
+    assert.deepEqual((await search("Acm", { filers: [["PAC", "Pacmex Inc", 1]] })).filers, []);
+  });
+
+  it("does not look up a different GitHub name when letters are missing", async () => {
+    assert.deepEqual((await search("Acmé", {})).githubPaths, ["/orgs/acme"]);
+    assert.deepEqual((await search("Ørsted", {})).githubPaths, []);
+  });
+});

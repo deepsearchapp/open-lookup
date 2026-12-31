@@ -12,6 +12,11 @@ import { lookupDomain, normalizeDomain, type DomainLookupData } from "./domain.j
 export interface GleifEntityRecord {
   lei: string;
   legalName: string;
+  /** Trading names and names in another language or alphabet. */
+  otherNames: string[];
+  formerNames: string[];
+  /** Other registered entities name this one as their ultimate parent. */
+  isGroupParent: boolean;
   jurisdiction: string | null;
   status: string | null;
   category: string | null;
@@ -116,7 +121,7 @@ export async function lookupCompany(
     : trimmed;
 
   const [gleifEntities, secFilers, githubOrgs, domainLookupRes] = await Promise.all([
-    queryGleif(searchTerm, limit, collector, options),
+    queryGleif(searchTerm, limit, collector, options, warnings),
     querySecEdgar(searchTerm, limit, collector, options),
     queryGitHubOrgs(searchTerm, collector, options),
     inferredDomain ? lookupDomain(inferredDomain, options) : Promise.resolve(null),
@@ -194,6 +199,9 @@ export async function lookupCompany(
       },
       signals: [
         `GLEIF Legal Entity Identifier: ${ent.lei}`,
+        ...(ent.isGroupParent ? ["Parent company of a group"] : []),
+        ...(ent.otherNames.length > 0 ? [`Also known as: ${ent.otherNames.slice(0, 3).join("; ")}`] : []),
+        ...(ent.formerNames.length > 0 ? [`Formerly: ${ent.formerNames.slice(0, 3).join("; ")}`] : []),
         ...(ent.jurisdiction ? [`Jurisdiction: ${ent.jurisdiction}`] : []),
         ...(ent.status ? [`Entity status: ${ent.status}`] : []),
       ],
@@ -274,12 +282,15 @@ export async function lookupCompany(
 }
 
 interface GleifApiResponse {
+  meta?: { pagination?: { total?: number } };
   data?: Array<{
     id?: string;
     attributes?: {
       lei?: string;
       entity?: {
         legalName?: { name?: string };
+        otherNames?: Array<{ name?: string; type?: string }>;
+        transliteratedOtherNames?: Array<{ name?: string; type?: string }>;
         jurisdiction?: string;
         status?: string;
         category?: string;
@@ -291,7 +302,30 @@ interface GleifApiResponse {
         lastUpdateDate?: string;
       };
     };
+    relationships?: Record<string, unknown>;
   }>;
+}
+
+const LEGAL_FORM =
+  / (?:com|inc|incorporated|llc|corp|corporation|ltd|limited|company|co|plc|p l c|lp|llp|gmbh|ag|se|kg|kgaa|bv|b v|nv|n v|sa|s a|sas|sarl|s a r l|srl|s r l|spa|s p a|ab|as|a s|oyj?|aktiengesellschaft|aktiebolag)$/;
+
+/** A name without accents, punctuation and capitals: "nestle s a" for "Nestlé S.A.". */
+function plainName(name: string): string {
+  return name.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+/** The plain name without its legal form: "nestle" for "Nestlé S.A.". */
+function coreName(name: string): string {
+  let core = plainName(name).replace(/^the /, "");
+  while (LEGAL_FORM.test(core)) core = core.replace(LEGAL_FORM, "");
+  return core;
+}
+
+/** 3 for the same name, 2 if a name starts with the query, 1 if it contains the query, 0 if not. Only whole words count. */
+function nameFit(name: string, query: string): number {
+  const [core, wanted] = [coreName(name), coreName(query)];
+  if (core === wanted) return 3;
+  return core.startsWith(`${wanted} `) ? 2 : ` ${core} `.includes(` ${wanted} `) ? 1 : 0;
 }
 
 async function queryGleif(
@@ -299,75 +333,90 @@ async function queryGleif(
   limit: number,
   collector: EvidenceCollector,
   options: LookupOptions,
+  warnings: string[],
 ): Promise<GleifEntityRecord[]> {
-  const fetchSize = Math.max(limit, 25);
-  const url = `https://api.gleif.org/api/v1/lei-records?filter[entity.legalName]=${encodeURIComponent(query)}&page[size]=${fetchSize}`;
-  collector.recordQuery("gleif-lei");
-  try {
+  // In a GLEIF filter these characters mean "or", "not" and ranges.
+  const name = query.replace(/[,!<>]|\.{2,}/g, " ").trim();
+  if (!name) return [];
+  const read = async (names: string, filter: string, what: string) => {
+    const url = `https://api.gleif.org/api/v1/lei-records?filter[entity.names]=${encodeURIComponent(names)}&${filter}`;
     const res = await fetchJson<GleifApiResponse>(url, {
       ...options,
       headers: { Accept: "application/vnd.api+json" },
     });
-    if (!res.ok || !res.data) {
-      collector.recordFailure("gleif-lei", `HTTP ${res.status}`);
-      return [];
-    }
-    collector.recordSuccess("gleif-lei");
+    if (!res.ok || !res.data) throw new Error(`HTTP ${res.status}`);
     const rows = res.data.data ?? [];
-    if (rows.length === 0) return [];
-
-    const evId = collector.add(
-      receiptFromHttp("gleif-lei", res, "official", `${rows.length} GLEIF LEI legal entity record(s) matched "${query}"`),
+    const total = res.data.meta?.pagination?.total ?? rows.length;
+    if (rows.length === 0) return { total, records: [] };
+    const evidenceId = collector.add(
+      receiptFromHttp("gleif-lei", res, "official", `${rows.length} of ${total} ${what} that match "${query}"`),
     );
+    return { total, records: rows.map((row) => toGleifRecord(row, evidenceId)).filter((x) => x !== null) };
+  };
 
-    const qLower = query.toLowerCase().trim();
-    const records = rows
-      .map((row): GleifEntityRecord | null => {
-        const lei = row.attributes?.lei ?? row.id;
-        const legalName = row.attributes?.entity?.legalName?.name;
-        if (!lei || !legalName) return null;
-        return {
-          lei,
-          legalName,
-          jurisdiction: row.attributes?.entity?.jurisdiction ?? null,
-          status: row.attributes?.entity?.status ?? null,
-          category: row.attributes?.entity?.category ?? null,
-          legalAddress: formatGleifAddress(row.attributes?.entity?.legalAddress),
-          headquartersAddress: formatGleifAddress(row.attributes?.entity?.headquartersAddress),
-          initialRegistrationDate: row.attributes?.registration?.initialRegistrationDate ?? null,
-          lastUpdateDate: row.attributes?.registration?.lastUpdateDate ?? null,
-          url: `https://search.gleif.org/#/record/${encodeURIComponent(lei)}`,
-          evidenceId: evId,
-        };
-      })
-      .filter((x): x is GleifEntityRecord => Boolean(x));
+  collector.recordQuery("gleif-lei");
+  // The closest names are often small companies: "Apple" has 413 matches, and Apple Inc. is not in the first 25.
+  // Large groups registered early, so the oldest current registrations include them.
+  const [main, closest] = await Promise.allSettled([
+    read(
+      /[\s.]/.test(name) ? name : `${name},${name}.com`,
+      "filter[entity.category]=GENERAL&filter[registration.status]=ISSUED&sort=registration.initialRegistrationDate&page[size]=200",
+      "current companies",
+    ),
+    read(name, "page[size]=25", "entities"),
+  ]);
+  const failure = [main, closest].find((answer) => answer.status === "rejected");
+  if (failure) collector.recordFailure("gleif-lei", errorMessage(failure.reason));
+  else collector.recordSuccess("gleif-lei");
 
-    records.sort((a, b) => scoreGleifRecord(b, qLower) - scoreGleifRecord(a, qLower));
-    return records.slice(0, limit);
-  } catch (err) {
-    collector.recordFailure("gleif-lei", errorMessage(err));
-    return [];
+  const found = new Map<string, GleifEntityRecord>();
+  for (const answer of [main, closest]) {
+    if (answer.status === "rejected") continue;
+    for (const record of answer.value.records) if (!found.has(record.lei)) found.set(record.lei, record);
   }
+  const best = [...found.values()].sort((a, b) => scoreGleifRecord(b, query) - scoreGleifRecord(a, query)).slice(0, limit);
+  const total = Math.max(found.size, closest.status === "fulfilled" ? closest.value.total : 0);
+  if (total > best.length) {
+    warnings.push(`GLEIF has ${total} entities that match "${query}", and this shows ${best.length}. Add the legal form or more of the name to find others.`);
+  }
+  return best;
 }
 
-function scoreGleifRecord(record: GleifEntityRecord, qLower: string): number {
-  const name = record.legalName.toLowerCase().replace(/[.,]/g, "").trim();
-  let score = 0;
-  if (name === qLower) score += 100;
-  else if (new RegExp(`^${escapeRegExp(qLower)}\\s+(?:inc|llc|corp|corporation|ltd|limited|company|co|plc|gmbh|bv|sa|holdings|payments|technologies)\\b`).test(name)) {
-    score += 90;
-  } else if (name.startsWith(`${qLower} `)) {
-    score += 50;
-  } else if (name.includes(qLower)) {
-    score += 20;
-  }
-  if (/\b\d{2,}\b/.test(name)) score -= 25; // deprioritize numbered SPV entities like "Stripe 158"
-  if (record.status === "ACTIVE") score += 15;
-  return score;
+function toGleifRecord(row: NonNullable<GleifApiResponse["data"]>[number], evidenceId: string): GleifEntityRecord | null {
+  const { entity, registration } = row.attributes ?? {};
+  const lei = row.attributes?.lei ?? row.id;
+  const legalName = entity?.legalName?.name;
+  if (!lei || !legalName) return null;
+  const others = [...(entity.otherNames ?? []), ...(entity.transliteratedOtherNames ?? [])];
+  const isFormer = ({ type }: { type?: string }) => type === "PREVIOUS_LEGAL_NAME";
+  return {
+    lei,
+    legalName,
+    otherNames: others.filter((other) => !isFormer(other)).flatMap(({ name }) => name ?? []),
+    formerNames: others.filter(isFormer).flatMap(({ name }) => name ?? []),
+    isGroupParent: Boolean(row.relationships?.["ultimate-children"]),
+    jurisdiction: entity.jurisdiction ?? null,
+    status: entity.status ?? null,
+    category: entity.category ?? null,
+    legalAddress: formatGleifAddress(entity.legalAddress),
+    headquartersAddress: formatGleifAddress(entity.headquartersAddress),
+    initialRegistrationDate: registration?.initialRegistrationDate ?? null,
+    lastUpdateDate: registration?.lastUpdateDate ?? null,
+    url: `https://search.gleif.org/#/record/${encodeURIComponent(lei)}`,
+    evidenceId,
+  };
 }
 
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+/** The main company of a group goes first, unless the query is the full legal name of another one. */
+function scoreGleifRecord(record: GleifEntityRecord, query: string): number {
+  const isFullName = plainName(query) !== coreName(query) && plainName(record.legalName) === plainName(query);
+  const fit = Math.max(
+    isFullName ? 6 : nameFit(record.legalName, query),
+    ...record.otherNames.map((name) => nameFit(name, query) - 0.5),
+    ...record.formerNames.map((name) => nameFit(name, query) - 1.5),
+  );
+  if (fit <= 0) return 0;
+  return fit + (record.isGroupParent ? 2 : 0) + (record.status === "ACTIVE" ? 0.5 : 0);
 }
 
 function formatGleifAddress(
@@ -433,23 +482,14 @@ async function querySecEdgar(
     }
 
     collector.recordSuccess("sec-edgar");
-    const qLower = query.toLowerCase();
-    const qUpper = query.toUpperCase();
-
+    const ticker = query.toUpperCase();
+    // A company has one entry for each of its tickers.
+    const filers = new Set<number>();
     const scored = entries
-      .map((entry) => {
-        const titleLower = entry.title.toLowerCase();
-        const tickerUpper = entry.ticker.toUpperCase();
-        let score = 0;
-        if (tickerUpper === qUpper) score = 100;
-        else if (titleLower === qLower) score = 95;
-        else if (titleLower.startsWith(`${qLower} `) || titleLower.startsWith(`${qLower},`) || titleLower.startsWith(`${qLower}.`)) score = 85;
-        else if (titleLower.includes(` ${qLower} `) || titleLower.endsWith(` ${qLower}`)) score = 70;
-        else if (qLower.length >= 4 && titleLower.includes(qLower)) score = 55;
-        return { entry, score };
-      })
+      .map((entry) => ({ entry, score: entry.ticker.toUpperCase() === ticker ? 4 : nameFit(entry.title, query) }))
       .filter((item) => item.score > 0)
       .sort((a, b) => b.score - a.score)
+      .filter(({ entry }) => !filers.has(entry.cik_str) && filers.add(entry.cik_str))
       .slice(0, Math.min(limit, 3));
 
     if (scored.length === 0) return [];
@@ -545,8 +585,10 @@ async function queryGitHubOrgs(
   collector: EvidenceCollector,
   options: LookupOptions,
 ): Promise<GitHubOrgRecord[]> {
-  const slug = query.toLowerCase().replace(/[^a-z0-9-]/g, "");
-  if (!slug) return [];
+  const plain = query.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
+  const slug = plain.replace(/[^a-z0-9-]/g, "");
+  // GitHub names are ASCII only. Dropping other letters would turn "Ørsted" into the unrelated "rsted".
+  if (!slug || /[^\P{L}a-z]/u.test(plain)) return [];
   collector.recordQuery("github-org");
   try {
     const res = await fetchJson<{
