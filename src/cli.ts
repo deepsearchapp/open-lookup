@@ -53,7 +53,7 @@ Output & behavior options:
   --limit <n>         Max candidates per registry for company lookup (default 5)
   --no-nearby         Skip OSM Overpass nearby query during address lookup
   --radius <meters>   Radius in meters for address nearby context (default 400)
-  --timeout <ms>      Per-source timeout in ms (default 10000)
+  --timeout <ms>      Per-source timeout in ms (default 10000, NHTSA complaints 30000)
   --max-evidence <n>  Cap evidence receipts returned
   --deep              Also escalate via DeepSearch API (uses DEEPSEARCH_API_KEY)
   --sandbox           With --deep, run against DeepSearch unmetered sandbox fixtures
