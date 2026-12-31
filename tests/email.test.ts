@@ -99,6 +99,7 @@ describe("reading an email address", () => {
     assert.deepEqual((await lookUp(t, "peter.post@firm.example", { mx: company })).is, ["isCorporateCandidate"]);
   });
 });
+
 describe("what a mail domain says about an address", () => {
   it("tells personal mailboxes from companies at the same provider", async (t) => {
     const mx = {
@@ -156,6 +157,19 @@ describe("what a mail domain says about an address", () => {
       const { is, result } = await lookUp(t, `a1b2c3@${domain}`, { mx: { [domain]: ["mx.firm.example"] } });
       assert.deepEqual(is, ["isAlias"], domain);
       assert.match(result.warnings.join(), /hide the real address/, domain);
+    }
+  });
+
+  it("points out a misspelled provider, but not a real country name or a similar company", async (t) => {
+    const mx = ["mx.parked.example"];
+    for (const [domain, meant] of [["gmial.com", "gmail.com"], ["gmal.com", "gmail.com"], ["gmail.con", "gmail.com"], ["hotmail.co", "hotmail.com"], ["outllok.com", "outlook.com"]] as const) {
+      const { result, is, reason } = await lookUp(t, `jane@${domain}`, { mx: { [domain]: mx }, list: [domain] });
+      assert.deepEqual([is, reason], [[], `"${domain}" looks like a misspelling of "${meant}".`]);
+      assert.ok(result.warnings.includes(reason ?? ""), domain);
+    }
+    assert.deepEqual((await lookUp(t, "jane@hotmail.fr", { mx: { "hotmail.fr": ["eur.olc.protection.outlook.com"] } })).is, ["isFreeWebmail"]);
+    for (const domain of ["grail.com", "cloud.com", "gmail.firm.example"]) {
+      assert.deepEqual((await lookUp(t, `jane@${domain}`, { mx: { [domain]: mx } })).is, ["isCorporateCandidate"], domain);
     }
   });
 

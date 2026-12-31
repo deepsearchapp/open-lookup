@@ -1,7 +1,7 @@
 import { readEmailAddresses } from "../core/email-address.js";
 import { buildEscalationHint, EvidenceCollector, capEvidence } from "../core/evidence.js";
 import { errorMessage, fetchJson, fetchText, nowIso, receiptFromHttp, sha256Hex } from "../core/http.js";
-import { knownMailDomain, knownMailServer, parentIn, type MailDomainUse } from "../core/mail-domains.js";
+import { knownMailDomain, knownMailServer, misspelledMailDomain, parentIn, type MailDomainUse } from "../core/mail-domains.js";
 import {
   SCHEMA_VERSION,
   type CandidateIdentity,
@@ -51,6 +51,7 @@ const USE_SIGNALS: Record<MailDomainUse["kind"], string> = {
   mailbox: "Personal mailbox",
   alias: "Alias that hides the real address",
   disposable: "Disposable address",
+  misspelled: "Misspelled domain",
 };
 
 export interface EmailLookupData {
@@ -66,7 +67,7 @@ export interface EmailLookupData {
     /** The address stands for a real one that it hides, for example "...@privaterelay.appleid.com". */
     isAlias: boolean;
     isCorporateCandidate: boolean;
-    /** What gave away a mailbox, an alias or a disposable address. */
+    /** What gave away a mailbox, an alias, a disposable address or a misspelled domain. */
     reason: string | null;
   };
   /** The account that a no-reply address of GitHub or GitLab belongs to. */
@@ -282,7 +283,7 @@ export async function lookupEmail(
     warnings.push(`Domain "${domain}" has no MX records and may not accept incoming email.`);
   }
 
-  const use = known ?? listed?.use ?? knownMailServer(mxHosts);
+  const use = known ?? knownMailServer(mxHosts) ?? (mxUnknown ? null : misspelledMailDomain(domain)) ?? listed?.use ?? null;
   if (use && use.kind !== "mailbox") warnings.push(use.reason);
   const listFailure = collector.failures([DISPOSABLE_LIST_SOURCE])[0];
   if (listFailure && !use) {

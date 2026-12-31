@@ -1,6 +1,8 @@
+import { registeredNames } from "./domain-name.js";
+
 /** What an address at a domain says about its owner, unless the domain belongs to a person or an organization. */
 export interface MailDomainUse {
-  kind: "mailbox" | "alias" | "disposable";
+  kind: "mailbox" | "alias" | "disposable" | "misspelled";
   /** Why, as a sentence. */
   reason: string;
 }
@@ -31,7 +33,7 @@ const MAILBOX_DOMAINS = names(`
   tiscali.co.uk lineone.net freeserve.co.uk tesco.net fsmail.net btconnect.com
   libero.it virgilio.it iol.it inwind.it blu.it tiscali.it alice.it tim.it tin.it fastwebnet.it email.it
   telefonica.net movistar.es terra.es ono.com wanadoo.es sapo.pt iol.pt clix.pt netcabo.pt mail.telepac.pt telepac.pt
-  portugalmail.pt tiscalinet.it
+  portugalmail.pt tiscalinet.it mixmail.com
   telia.com bredband.net comhem.se online.no broadpark.no mail.dk stofanet.dk jubii.dk youmail.dk mail.tele.dk
   tdcadsl.dk kolumbus.fi luukku.com suomi24.fi elisanet.fi saunalahti.fi welho.com netti.fi pp.inet.fi sci.fi
   simnet.is inbox.lv apollo.lv inbox.lt mail.ee hot.ee online.ee
@@ -54,7 +56,9 @@ const MAILBOX_DOMAINS = names(`
   clear.net.nz paradise.net.nz bigpond.com.au
   mweb.co.za webmail.co.za telkomsa.net absamail.co.za iafrica.com
   uol.com.br bol.com.br terra.com.br ig.com.br globo.com globomail.com zipmail.com.br superig.com.br terra.com
-  arnet.com.ar speedy.com.ar fibertel.com.ar ciudad.com.ar vtr.net cantv.net adinet.com.uy
+  arnet.com.ar speedy.com.ar fibertel.com.ar ciudad.com.ar vtr.net cantv.net adinet.com.uy infovia.com.ar
+  netizen.com.ar sion.com uolsinectis.com.ar arnetbiz.com.ar argentina.com latinmail.com terra.cl ctcinternet.cl
+  entelchile.net 123.cl 123mail.cl tie.cl mi.cl chile.com
 `);
 
 /** Mail servers that only serve such mailboxes. Companies at the same provider get other servers. */
@@ -87,6 +91,11 @@ const DISPOSABLE_SERVICES = names(`
   mail.tm mail.gw mail.td mail.cx catchmail.io mailmomy.com deepmails.org emailqu.com anonymmail.net kuyang.id
 `);
 
+/** Names that people often misspell. Shorter ones, such as "aol.com", are one letter away from other companies. */
+const OFTEN_MISSPELLED = ["gmail.com", "hotmail.com", "outlook.com", "yahoo.com", "icloud.com", "googlemail.com", "protonmail.com"];
+/** Companies that are one letter away from these names. */
+const NOT_MISSPELLED = names("grail.com");
+
 /** Recognizes a domain by its name. */
 export function knownMailDomain(domain: string): MailDomainUse | null {
   const alias = parentIn(domain, ALIAS_DOMAINS);
@@ -103,6 +112,31 @@ export function knownMailServer(mxHosts: readonly string[]): MailDomainUse | nul
     if (parentIn(host, MAILBOX_SERVERS)) return { kind: "mailbox", reason: `Its mail server ${host} only serves personal mailboxes.` };
   }
   return null;
+}
+
+/**
+ * Recognizes "gmial.com" and "gmail.cl" as misspelled. Some country names are real, such as "hotmail.nl", so this needs
+ * a domain that neither knownMailDomain nor knownMailServer recognizes.
+ */
+export function misspelledMailDomain(domain: string): MailDomainUse | null {
+  if (NOT_MISSPELLED.has(domain) || registeredNames(domain)[0] !== domain) return null;
+  const meant = OFTEN_MISSPELLED.find((name) => isOneSlipAway(domain, name) || domain.split(".")[0] === name.split(".")[0]);
+  return meant ? { kind: "misspelled", reason: `"${domain}" looks like a misspelling of "${meant}".` } : null;
+}
+
+/** One letter is missing, extra or wrong, or two are swapped. The first letter is rarely the wrong one. */
+function isOneSlipAway(typed: string, name: string): boolean {
+  if (typed[0] !== name[0]) return false;
+  let start = 0;
+  while (start < name.length && typed[start] === name[start]) start++;
+  const typedRest = typed.slice(start);
+  const nameRest = name.slice(start);
+  return (
+    typedRest.slice(1) === nameRest ||
+    typedRest === nameRest.slice(1) ||
+    typedRest.slice(1) === nameRest.slice(1) ||
+    (typedRest.slice(2) === nameRest.slice(2) && typedRest[0] === nameRest[1] && typedRest[1] === nameRest[0])
+  );
 }
 
 /** The first of these names that a host has or belongs to: "duck.com" for "a.duck.com". */
