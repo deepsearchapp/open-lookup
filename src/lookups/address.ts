@@ -452,6 +452,7 @@ async function matchUsCensus(
   );
   const { x, y } = match.coordinates ?? {};
   const { city, state, zip } = match.addressComponents ?? {};
+  const [house_number = ""] = match.matchedAddress.split(" ");
   const place: AddressPlaceCandidate | null =
     x === undefined || y === undefined
       ? null
@@ -462,7 +463,7 @@ async function matchUsCensus(
           category: null,
           type: "address",
           countryCode: "US",
-          addressParts: { ...(city && { city }), ...(state && { state }), ...(zip && { postcode: zip }) },
+          addressParts: { house_number, ...(city && { city }), ...(state && { state }), ...(zip && { postcode: zip }) },
           osmUrl: mapUrl(y, x),
           evidenceId: evId,
         };

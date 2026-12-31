@@ -84,7 +84,8 @@ describe("US addresses in two sources", () => {
       overpass: { elements: [{ lat: 38.365, lon: -105.107, tags: { amenity: "prison", name: "ADX Florence" } }] },
     };
     const { fetch, asked } = sources({ nominatim: [], ...answers });
-    const res = await lookupAddress("5880 Highway 67 South, Florence, CO 81226", { fetch });
+    const res = await lookupAddress("5880 Highway 67 South, Suite 100, Florence, CO 81226", { fetch });
+    assert.deepEqual(res.warnings, []);
     assert.equal(res.summary, "5880 STATE HWY 67, FLORENCE, CO, 81226 (38.36453, -105.10708) · elevation 1582m · Fremont County.");
     assert.equal(res.data.primary?.countryCode, "US");
     assert.equal(res.data.primary?.osmUrl, "https://www.openstreetmap.org/?mlat=38.36453&mlon=-105.10708");
