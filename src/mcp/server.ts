@@ -71,7 +71,7 @@ export function createOpenLookupMcpServer(): McpServer {
     {
       title: "Lookup Username / Handle (Zero-Key Public APIs)",
       description:
-        "Check a public handle/username across keyless JSON APIs (GitHub, Hacker News, Bluesky, Reddit, npm, PyPI, Hugging Face, ORCID, Keybase). Treats every platform match as a distinct candidate and surfaces cross-link domain hints without falsely merging identities.",
+        "Check a public handle/username across keyless JSON APIs (GitHub, Hacker News, Bluesky, Reddit, npm, PyPI, Hugging Face, ORCID, Keybase). Treats every platform match as a distinct candidate. Shows which profiles link to each other or are proven with a Keybase signature, and warns when an owner names a different account, without falsely merging identities.",
       inputSchema: {
         handle: z.string().min(1).describe("Username or handle (with or without leading @)."),
         platforms: z
