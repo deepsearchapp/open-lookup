@@ -309,9 +309,20 @@ interface GleifApiResponse {
 const LEGAL_FORM =
   / (?:com|inc|incorporated|llc|corp|corporation|ltd|limited|company|co|plc|p l c|lp|llp|gmbh|ag|se|kg|kgaa|bv|b v|nv|n v|sa|s a|sas|sarl|s a r l|srl|s r l|spa|s p a|ab|as|a s|oyj?|aktiengesellschaft|aktiebolag)$/;
 
-/** A name without accents, punctuation and capitals: "nestle s a" for "Nestlé S.A.". */
+const LATIN_LETTERS: Record<string, string> = { æ: "ae", œ: "oe", ø: "o", ß: "ss", ł: "l", đ: "d", ð: "d", þ: "th", ı: "i" };
+
+/** Lower case, with accented and special Latin letters written as plain ones: "maersk" for "Mærsk". */
+function plainLetters(name: string): string {
+  return name
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/\p{M}/gu, "")
+    .replace(/[æœøßłđðþı]/g, (letter) => LATIN_LETTERS[letter]!);
+}
+
+/** A name in plain letters without punctuation: "nestle s a" for "Nestlé S.A.". */
 function plainName(name: string): string {
-  return name.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  return plainLetters(name).replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
 /** The plain name without its legal form: "nestle" for "Nestlé S.A.". */
@@ -355,7 +366,7 @@ async function queryGleif(
   };
 
   collector.recordQuery("gleif-lei");
-  // The closest names are often small companies: "Apple" has 413 matches, and Apple Inc. is not in the first 25.
+  // The closest names are often small companies: "Siemens" has 681 matches, and Siemens AG is not in the first 25.
   // Large groups registered early, so the oldest current registrations include them.
   const [main, closest] = await Promise.allSettled([
     read(
@@ -585,9 +596,9 @@ async function queryGitHubOrgs(
   collector: EvidenceCollector,
   options: LookupOptions,
 ): Promise<GitHubOrgRecord[]> {
-  const plain = query.normalize("NFKD").replace(/\p{M}/gu, "").toLowerCase();
+  const plain = plainLetters(query);
   const slug = plain.replace(/[^a-z0-9-]/g, "");
-  // GitHub names are ASCII only. Dropping other letters would turn "Ørsted" into the unrelated "rsted".
+  // GitHub names are ASCII only, and a name without its other letters would be a different one.
   if (!slug || /[^\P{L}a-z]/u.test(plain)) return [];
   collector.recordQuery("github-org");
   try {

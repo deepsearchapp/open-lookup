@@ -86,8 +86,9 @@ describe("company names in GLEIF", () => {
     assert.ok(result.candidates[2]?.signals.includes("Formerly: Acme Cloud Inc."));
   });
 
-  it("ignores accents and punctuation", async () => {
+  it("ignores accents, special letters and punctuation", async () => {
     assert.equal((await search("Acmé", { main: [{ name: "Acme Tools" }, { name: "ACME, S.A." }] })).names[0], "ACME, S.A.");
+    assert.equal((await search("Aecmo", { main: [{ name: "Aecmo Tools" }, { name: "ÆCMØ A/S" }] })).names[0], "ÆCMØ A/S");
   });
 
   it("does not pass on characters that have a meaning in a GLEIF filter", async () => {
@@ -115,8 +116,9 @@ describe("company names in SEC EDGAR and GitHub", () => {
     assert.deepEqual((await search("Acm", { filers: [["PAC", "Pacmex Inc", 1]] })).filers, []);
   });
 
-  it("does not look up a different GitHub name when letters are missing", async () => {
+  it("writes a GitHub name in ASCII, or skips it", async () => {
     assert.deepEqual((await search("Acmé", {})).githubPaths, ["/orgs/acme"]);
-    assert.deepEqual((await search("Ørsted", {})).githubPaths, []);
+    assert.deepEqual((await search("Ørsted", {})).githubPaths, ["/orgs/orsted"]);
+    assert.deepEqual((await search("Acme Газ", {})).githubPaths, []);
   });
 });
