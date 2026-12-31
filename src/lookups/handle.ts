@@ -21,6 +21,8 @@ export const ALL_HANDLE_PLATFORMS: readonly HandlePlatform[] = [
   "keybase",
 ] as const;
 
+const ORCID_ID = /^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$/i;
+
 export interface PlatformProfileHit {
   platform: HandlePlatform;
   handle: string;
@@ -55,12 +57,14 @@ export async function lookupHandle(
   const startedAt = Date.now();
   const collector = new EvidenceCollector();
   const normalized = rawHandle.trim().replace(/^@+/, "");
-  const platforms: HandlePlatform[] =
-    options.platforms && options.platforms.length > 0
-      ? options.platforms
-      : [...ALL_HANDLE_PLATFORMS];
+  const requested: readonly HandlePlatform[] =
+    options.platforms && options.platforms.length > 0 ? options.platforms : ALL_HANDLE_PLATFORMS;
+  const platforms = requested.filter((platform) => platform !== "orcid" || ORCID_ID.test(normalized));
 
   const warnings: string[] = [];
+  if (options.platforms?.includes("orcid") && !platforms.includes("orcid")) {
+    warnings.push(`ORCID was not checked, because "${normalized}" is not an ORCID iD such as 0000-0002-1825-0097.`);
+  }
   const unknowns: string[] = [
     "Matching handles across different websites do NOT prove the same human owns every account — treat each profile as a distinct candidate until cross-linked by verified domains, proofs, or public links.",
     "Absence on a platform does not mean the person has no account under a different handle.",
@@ -80,7 +84,7 @@ export async function lookupHandle(
       candidates: [],
       data: {
         handle: normalized,
-        platformsChecked: platforms,
+        platformsChecked: [],
         profilesFound: 0,
         profiles: [],
         crossLinkHints: [],
@@ -146,11 +150,15 @@ export async function lookupHandle(
     };
   });
 
-  const status = found.length > 0 ? "ok" : "not_found";
+  const sources = platforms.map((platform) => `handle-${platform}`);
+  const checked = platforms.filter((platform) => collector.failures([`handle-${platform}`]).length === 0);
+  const status = found.length > 0 ? "ok" : platforms.length === 0 ? "error" : collector.emptyStatus(sources);
   const summary =
-    found.length > 0
-      ? `Found ${found.length} distinct public profile(s) for "${normalized}" across ${platforms.length} platform(s): ${found.map((f) => f.platform).join(", ")}.${crossLinkHints.length > 0 ? ` ${crossLinkHints.length} cross-link domain hint(s).` : ""}`
-      : `No public profiles found for "${normalized}" across ${platforms.length} checked platform(s).`;
+    (found.length > 0
+      ? `Found ${found.length} distinct public profile(s) for "${normalized}" across ${checked.length} platform(s): ${found.map((f) => f.platform).join(", ")}.${crossLinkHints.length > 0 ? ` ${crossLinkHints.length} cross-link domain hint(s).` : ""}`
+      : checked.length > 0
+        ? `No public profiles found for "${normalized}" across ${checked.length} checked platform(s).`
+        : `Could not check "${normalized}" on any platform.`) + collector.notChecked(sources);
 
   return capEvidence({
     schemaVersion: SCHEMA_VERSION,
@@ -164,7 +172,7 @@ export async function lookupHandle(
     candidates,
     data: {
       handle: normalized,
-      platformsChecked: platforms,
+      platformsChecked: checked,
       profilesFound: found.length,
       profiles: found,
       crossLinkHints,
@@ -373,30 +381,34 @@ async function queryPlatform(
       }
 
       case "pypi": {
-        const url = `https://pypi.org/user/${encodeURIComponent(handle)}/`;
-        const res = await fetchText(url, { ...options, method: "HEAD" });
-        if (res.status === 404) {
-          collector.recordSuccess(source);
-          return null;
-        }
-        if (!res.ok) {
-          collector.recordFailure(source, `HTTP ${res.status}`);
+        // pypi.org/user/<name>/ answers scripts with a browser check and status 200, even for a name nobody has.
+        const res = await fetchText("https://pypi.org/pypi", {
+          ...options,
+          method: "POST",
+          headers: { "Content-Type": "text/xml", Accept: "text/xml" },
+          body: `<?xml version="1.0"?><methodCall><methodName>user_packages</methodName><params><param><value><string>${handle}</string></value></param></params></methodCall>`,
+        });
+        if (!res.ok || !res.text.includes("<methodResponse>") || res.text.includes("<fault>")) {
+          collector.recordFailure(source, res.ok ? "Unexpected answer" : `HTTP ${res.status}`);
           return null;
         }
         collector.recordSuccess(source);
+        const roles = res.text.matchAll(/<string>(?:Owner|Maintainer)<\/string>\s*<\/value>\s*<value>\s*<string>([^<]+)<\/string>/g);
+        const pkgs = [...new Set([...roles].map((role) => role[1]!))];
+        if (pkgs.length === 0) return null;
         const evId = collector.add(
-          receiptFromHttp(source, res, "official", `PyPI account "${handle}" exists`, "http-head"),
+          receiptFromHttp(source, res, "official", `PyPI user ${handle} (${pkgs.length} package(s): ${pkgs.slice(0, 3).join(", ")})`, "http-post"),
         );
         return {
           platform,
           handle,
           exists: true,
-          url,
+          url: `https://pypi.org/user/${encodeURIComponent(handle)}/`,
           displayName: null,
-          bio: null,
+          bio: `Maintains PyPI packages: ${pkgs.slice(0, 5).join(", ")}`,
           website: null,
           createdAt: null,
-          metrics: {},
+          metrics: { packages: pkgs.length },
           evidenceId: evId,
         };
       }
@@ -443,10 +455,6 @@ async function queryPlatform(
       }
 
       case "orcid": {
-        if (!/^\d{4}-\d{4}-\d{4}-\d{3}[\dX]$/i.test(handle)) {
-          collector.recordSuccess(source);
-          return null;
-        }
         const url = `https://pub.orcid.org/v3.0/${encodeURIComponent(handle.toUpperCase())}/person`;
         const res = await fetchJson<{
           name?: {

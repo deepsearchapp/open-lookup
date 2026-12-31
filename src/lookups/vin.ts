@@ -369,11 +369,14 @@ export async function lookupVin(
       ]
     : [];
 
-  const status = candidates.length > 0 ? "ok" : "not_found";
+  const notChecked = collector.notChecked(["nhtsa-vpic"]);
+  const status = candidates.length > 0 ? "ok" : notChecked ? "partial" : "not_found";
   const summary =
     candidates.length > 0
       ? `${label} (VIN ${validation.normalized}) — ${recallsCount ?? "?"} NHTSA recall(s), ${complaintsCount ?? "?"} complaint(s).`
-      : `VIN ${validation.normalized} passed format checks, but NHTSA vPIC returned no decoded make/model.`;
+      : notChecked
+        ? `VIN ${validation.normalized} passed format checks, but the vehicle is unknown.${notChecked}`
+        : `VIN ${validation.normalized} passed format checks, but NHTSA vPIC returned no decoded make/model.`;
 
   return capEvidence({
     schemaVersion: SCHEMA_VERSION,

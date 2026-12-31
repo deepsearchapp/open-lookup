@@ -1,6 +1,6 @@
 import { Resolver } from "node:dns/promises";
 import { buildEscalationHint, EvidenceCollector, capEvidence } from "../core/evidence.js";
-import { errorMessage, fetchJson, fetchText, nowIso, receiptFromHttp } from "../core/http.js";
+import { errorMessage, fetchJson, fetchText, nowIso, receiptFromHttp, type FetchTextResult } from "../core/http.js";
 import {
   SCHEMA_VERSION,
   type CandidateIdentity,
@@ -24,6 +24,8 @@ export interface DomainLookupData {
     a: string[];
     aaaa: string[];
     mx: Array<{ exchange: string; priority: number }>;
+    /** The domain publishes a null MX record (RFC 7505), which says that it accepts no mail. */
+    nullMx: boolean;
     ns: string[];
     txt: string[];
     caa: Array<{ critical: number; tag: string; value: string }>;
@@ -135,7 +137,7 @@ export async function lookupDomain(
   // Run RDAP, DNS, crt.sh, and web signals in parallel
   const [rdapResult, dnsResult, crtResult, webResult] = await Promise.all([
     queryRdap(domain, collector, options),
-    queryDns(domain, collector),
+    queryDns(domain, collector, options),
     queryCrtSh(domain, collector, options),
     queryWebSignals(domain, collector, options),
   ]);
@@ -150,13 +152,20 @@ export async function lookupDomain(
     dnsResult.data.a.length > 0 ||
     dnsResult.data.aaaa.length > 0 ||
     dnsResult.data.mx.length > 0 ||
+    dnsResult.data.nullMx ||
     dnsResult.data.ns.length > 0 ||
     webResult.data.reachable;
+  const registries = ["rdap", "dns"];
+  const emptyStatus = collector.emptyStatus(registries);
 
-  if (dnsResult.data.mx.length > 0 && !dnsResult.data.spf) {
+  const unanswered = dnsResult.unanswered;
+  if (unanswered.length > 0) {
+    warnings.push(`DNS gave no answer for ${unanswered.join(", ")}. Those records are unknown, not missing.`);
+  }
+  if (dnsResult.data.mx.length > 0 && !dnsResult.data.spf && !unanswered.includes("TXT")) {
     warnings.push("Domain has MX records but no SPF (v=spf1) TXT record was found.");
   }
-  if (dnsResult.data.mx.length > 0 && !dnsResult.data.dmarc) {
+  if (dnsResult.data.mx.length > 0 && !dnsResult.data.dmarc && !unanswered.includes("DMARC")) {
     warnings.push("Domain has MX records but no DMARC (_dmarc) TXT record was found.");
   }
 
@@ -164,6 +173,7 @@ export async function lookupDomain(
   if (rdapResult.data?.registrar) signals.push(`Registrar: ${rdapResult.data.registrar}`);
   if (rdapResult.data?.createdAt) signals.push(`Created: ${rdapResult.data.createdAt.slice(0, 10)}`);
   if (dnsResult.data.mailProviderHint) signals.push(`Mail: ${dnsResult.data.mailProviderHint}`);
+  if (dnsResult.data.nullMx) signals.push("Null MX: accepts no mail");
   if (dnsResult.data.spf) signals.push("SPF present");
   if (dnsResult.data.dmarc) signals.push("DMARC present");
   if (webResult.data.hasLlmsTxt) signals.push("Publishes /llms.txt");
@@ -212,18 +222,19 @@ export async function lookupDomain(
     normalizedQuery: domain,
     retrievedAt: nowIso(),
     mode: "free-public",
-    status: hasAnySignal ? "ok" : "not_found",
+    status: hasAnySignal ? "ok" : emptyStatus,
     summary: hasAnySignal
       ? `${domain}: ${[
           rdapResult.data?.registrar ? `registrar ${rdapResult.data.registrar}` : null,
           rdapResult.data?.createdAt ? `created ${rdapResult.data.createdAt.slice(0, 10)}` : null,
           dnsResult.data.a.length ? `${dnsResult.data.a.length} A record(s)` : null,
           dnsResult.data.mailProviderHint ? `mail ${dnsResult.data.mailProviderHint}` : null,
+          dnsResult.data.nullMx ? "accepts no mail" : null,
           webResult.data.hasLlmsTxt ? "llms.txt found" : null,
         ]
           .filter(Boolean)
-          .join(", ")}.`
-      : `No active RDAP, DNS, or HTTP records found for "${domain}".`,
+          .join(", ") || "no registration or address details"}.${collector.notChecked(registries)}`
+      : `${emptyStatus === "error" ? `Could not look up "${domain}".` : `No active RDAP, DNS, or HTTP records found for "${domain}".`}${collector.notChecked(registries)}`,
     candidates,
     data: {
       domain,
@@ -253,6 +264,11 @@ async function queryRdap(
   try {
     const res = await fetchJson<RdapResponse>(url, options);
     if (!res.ok || !res.data) {
+      if (res.text.includes("No RDAP service")) {
+        // rdap.org's own 404 for a TLD like .de or .io. It says nothing about the domain.
+        collector.recordFailure("rdap", `no RDAP service for .${domain.split(".").at(-1)}`);
+        return { data: null, evId: null };
+      }
       if (res.status === 404) {
         collector.recordSuccess("rdap");
         return { data: null, evId: null };
@@ -304,13 +320,21 @@ async function queryRdap(
   }
 }
 
+const DNS_QUERIES = ["A", "AAAA", "MX", "NS", "TXT", "DMARC", "CAA"] as const;
+export type DnsQuery = (typeof DNS_QUERIES)[number];
+
+/** "unanswered" lists the queries that failed, for example on a timeout. "No such record" is an answer. */
 export async function queryDns(
   domain: string,
   collector: EvidenceCollector,
-): Promise<{ data: DomainLookupData["dns"]; evId: string | null }> {
+  options: LookupOptions = {},
+): Promise<{ data: DomainLookupData["dns"]; evId: string | null; unanswered: DnsQuery[] }> {
   collector.recordQuery("dns");
   const resolver = new Resolver();
-  const [aRes, aaaaRes, mxRes, nsRes, txtRes, dmarcRes, caaRes] = await Promise.allSettled([
+  const cancel = () => resolver.cancel();
+  const timer = setTimeout(cancel, options.timeoutMs ?? 10_000);
+  options.signal?.addEventListener("abort", cancel, { once: true });
+  const answers = await Promise.allSettled([
     resolver.resolve4(domain),
     resolver.resolve6(domain),
     resolver.resolveMx(domain),
@@ -319,13 +343,24 @@ export async function queryDns(
     resolver.resolveTxt(`_dmarc.${domain}`),
     resolver.resolveCaa(domain),
   ]);
+  clearTimeout(timer);
+  options.signal?.removeEventListener("abort", cancel);
+  const [aRes, aaaaRes, mxRes, nsRes, txtRes, dmarcRes, caaRes] = answers;
+  const errors = answers.map((answer) =>
+    answer.status === "rejected" && !["ENODATA", "ENOTFOUND"].includes(answer.reason?.code)
+      ? answer.reason?.code === "ECANCELLED" ? "no answer in time" : errorMessage(answer.reason)
+      : null,
+  );
+  const unanswered = DNS_QUERIES.filter((_, i) => errors[i] !== null);
 
   const a = aRes.status === "fulfilled" ? aRes.value : [];
   const aaaa = aaaaRes.status === "fulfilled" ? aaaaRes.value : [];
-  const mx =
+  const mxRecords =
     mxRes.status === "fulfilled"
       ? [...mxRes.value].sort((x, y) => x.priority - y.priority)
       : [];
+  const mx = mxRecords.filter(({ exchange }) => exchange !== "" && exchange !== ".");
+  const nullMx = mxRecords.length > 0 && mx.length === 0;
   const ns = nsRes.status === "fulfilled" ? nsRes.value : [];
   const txt = txtRes.status === "fulfilled" ? txtRes.value.map((parts) => parts.join("")) : [];
   const dmarcList =
@@ -343,9 +378,11 @@ export async function queryDns(
   const dmarc = dmarcList.find((record) => record.toLowerCase().startsWith("v=dmarc1")) ?? null;
   const mailProviderHint = inferMailProvider(mx.map((m) => m.exchange));
 
-  const anyRecord = a.length + aaaa.length + mx.length + ns.length + txt.length > 0;
-  collector.recordSuccess("dns");
+  const anyRecord = a.length + aaaa.length + mxRecords.length + ns.length + txt.length > 0;
+  if (unanswered.length < DNS_QUERIES.length) collector.recordSuccess("dns");
+  else collector.recordFailure("dns", errors[0]!);
 
+  const known = (query: DnsQuery, value: number | boolean) => (unanswered.includes(query) ? "?" : value);
   const evId = anyRecord
     ? collector.add({
         source: "dns",
@@ -353,7 +390,7 @@ export async function queryDns(
         fetchedAt: nowIso(),
         method: "dns",
         confidence: "official",
-        excerpt: `A=${a.length}, AAAA=${aaaa.length}, MX=${mx.length}, NS=${ns.length}, SPF=${Boolean(spf)}, DMARC=${Boolean(dmarc)}`,
+        excerpt: `A=${known("A", a.length)}, AAAA=${known("AAAA", aaaa.length)}, MX=${nullMx ? "null" : known("MX", mx.length)}, NS=${known("NS", ns.length)}, SPF=${known("TXT", Boolean(spf))}, DMARC=${known("DMARC", Boolean(dmarc))}`,
       })
     : null;
 
@@ -362,6 +399,7 @@ export async function queryDns(
       a,
       aaaa,
       mx,
+      nullMx,
       ns,
       txt: txt.slice(0, 20),
       caa,
@@ -370,6 +408,7 @@ export async function queryDns(
       mailProviderHint,
     },
     evId,
+    unanswered,
   };
 }
 
@@ -431,6 +470,13 @@ async function queryCrtSh(
   }
 }
 
+/** Many sites answer a path they don't have with an HTML page and status 200, and some refuse HEAD, so read the file. */
+function isTextFile(result: PromiseSettledResult<FetchTextResult>): result is PromiseFulfilledResult<FetchTextResult> {
+  if (result.status === "rejected" || !result.value.ok) return false;
+  const { contentType, text } = result.value;
+  return !contentType.includes("html") && text.trim() !== "" && !/^\s*<(?:!doctype|html|head|\?xml)/i.test(text);
+}
+
 async function queryWebSignals(
   domain: string,
   collector: EvidenceCollector,
@@ -446,9 +492,9 @@ async function queryWebSignals(
   collector.recordQuery("web-head");
   const [homeRes, robotsRes, llmsRes, securityRes] = await Promise.allSettled([
     fetchText(baseUrl, { ...shortOpts, maxBytes: 200_000 }),
-    fetchText(`${baseUrl}/robots.txt`, { ...shortOpts, method: "HEAD" }),
-    fetchText(`${baseUrl}/llms.txt`, { ...shortOpts, method: "HEAD" }),
-    fetchText(`${baseUrl}/.well-known/security.txt`, { ...shortOpts, method: "HEAD" }),
+    fetchText(`${baseUrl}/robots.txt`, { ...shortOpts, maxBytes: 200_000 }),
+    fetchText(`${baseUrl}/llms.txt`, { ...shortOpts, maxBytes: 200_000 }),
+    fetchText(`${baseUrl}/.well-known/security.txt`, { ...shortOpts, maxBytes: 200_000 }),
   ]);
 
   let reachable = false;
@@ -482,21 +528,17 @@ async function queryWebSignals(
     collector.recordFailure("web-head", errorMessage(homeRes.reason));
   }
 
-  const hasRobotsTxt = robotsRes.status === "fulfilled" && robotsRes.value.ok;
-  const hasLlmsTxt = llmsRes.status === "fulfilled" && llmsRes.value.ok;
-  const hasSecurityTxt = securityRes.status === "fulfilled" && securityRes.value.ok;
+  const hasRobotsTxt = isTextFile(robotsRes);
+  const hasLlmsTxt = isTextFile(llmsRes);
+  const hasSecurityTxt = isTextFile(securityRes);
 
-  if (hasLlmsTxt && llmsRes.status === "fulfilled") {
-    evIds.push(
-      collector.add(
-        receiptFromHttp("well-known-llms", llmsRes.value, "official", "Publishes /llms.txt", "http-head"),
-      ),
-    );
+  if (isTextFile(llmsRes)) {
+    evIds.push(collector.add(receiptFromHttp("well-known-llms", llmsRes.value, "official", "Publishes /llms.txt")));
   }
-  if (hasSecurityTxt && securityRes.status === "fulfilled") {
+  if (isTextFile(securityRes)) {
     evIds.push(
       collector.add(
-        receiptFromHttp("well-known-security", securityRes.value, "official", "Publishes /.well-known/security.txt", "http-head"),
+        receiptFromHttp("well-known-security", securityRes.value, "official", "Publishes /.well-known/security.txt"),
       ),
     );
   }
@@ -558,6 +600,7 @@ function emptyDomainData(domain: string): DomainLookupData {
       a: [],
       aaaa: [],
       mx: [],
+      nullMx: false,
       ns: [],
       txt: [],
       caa: [],

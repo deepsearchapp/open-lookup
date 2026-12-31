@@ -22,7 +22,7 @@ export interface EvidenceReceipt {
   source: string;
   url: string;
   fetchedAt: string;
-  method: "http-get" | "http-head" | "dns" | "local";
+  method: "http-get" | "http-head" | "http-post" | "dns" | "local";
   status?: number;
   sha256?: string;
   confidence: EvidenceConfidence;

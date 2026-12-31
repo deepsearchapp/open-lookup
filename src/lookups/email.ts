@@ -134,7 +134,7 @@ export async function lookupEmail(
   const evidenceIds: string[] = [];
 
   const [dnsRes, gravatarJsonRes, gravatarAvatarRes, pgpRes] = await Promise.all([
-    queryDns(domain, collector),
+    queryDns(domain, collector, options),
     (async () => {
       const url = `https://gravatar.com/${emailSha256}.json`;
       collector.recordQuery("gravatar-profile");
@@ -220,16 +220,25 @@ export async function lookupEmail(
 
   const mxHosts = dnsRes.data.mx.map((m) => m.exchange);
   const hasMx = mxHosts.length > 0;
-  if (!hasMx) {
+  const { nullMx } = dnsRes.data;
+  const mxUnknown = dnsRes.unanswered.includes("MX");
+  if (nullMx) {
+    warnings.push(`Domain "${domain}" publishes a null MX record, which says that it accepts no email.`);
+  } else if (mxUnknown) {
+    warnings.push(`DNS gave no answer for the MX records of "${domain}", so it is unknown whether it accepts email.`);
+  } else if (!hasMx) {
     warnings.push(`Domain "${domain}" has no MX records and may not accept incoming email.`);
   }
+  const missing = (sources: string[]) => (collector.failures(sources).length > 0 ? "not checked" : "none");
 
   const gravatarAccounts = (entry?.accounts ?? [])
     .filter((a): a is { shortname: string; url: string } => Boolean(a.shortname && a.url))
     .slice(0, 10);
 
   const signals: string[] = [
-    hasMx ? `Domain accepts mail (${dnsRes.data.mailProviderHint ?? mxHosts[0]})` : "No MX records on domain",
+    hasMx
+      ? `Domain accepts mail (${dnsRes.data.mailProviderHint ?? mxHosts[0]})`
+      : nullMx ? "Domain accepts no mail (null MX)" : mxUnknown ? "MX records not checked" : "No MX records on domain",
     isDisposable ? "Disposable domain" : isFreeWebmail ? "Free webmail domain" : "Custom/corporate domain",
   ];
   if (isRoleAddress) signals.push("Role/shared address");
@@ -268,7 +277,7 @@ export async function lookupEmail(
     retrievedAt: nowIso(),
     mode: "free-public",
     status: hasMx || entry || pgpRes ? "ok" : "partial",
-    summary: `${normalized}: ${hasMx ? `MX active (${dnsRes.data.mailProviderHint ?? mxHosts[0]})` : "no MX"}, Gravatar ${entry ? `profile "${entry.displayName ?? "found"}"` : gravatarAvatarRes ? "avatar found" : "none"}, OpenPGP ${pgpRes ? "key found" : "none"}.`,
+    summary: `${normalized}: ${hasMx ? `MX active (${dnsRes.data.mailProviderHint ?? mxHosts[0]})` : nullMx ? "domain accepts no mail (null MX)" : mxUnknown ? "MX not checked" : "no MX"}, Gravatar ${entry ? `profile "${entry.displayName ?? "found"}"` : gravatarAvatarRes ? "avatar found" : missing(["gravatar-profile", "gravatar-avatar"])}, OpenPGP ${pgpRes ? "key found" : missing(["openpgp-keyserver"])}.`,
     candidates,
     data: {
       email: normalized,

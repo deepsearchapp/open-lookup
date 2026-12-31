@@ -209,10 +209,16 @@ export async function lookupAddress(
     warnings.push(`Found ${places.length} distinct place matches; verify coordinates and city/country before selecting one.`);
   }
 
-  const status = primary || censusRes?.data ? "ok" : "not_found";
+  const geocoders = ["osm-nominatim", "us-census-geocoder"];
+  const emptyStatus = collector.emptyStatus(geocoders);
+  const status = primary || censusRes?.data ? "ok" : emptyStatus;
   const summary = primary
     ? `${primary.displayName} (${primary.latitude.toFixed(5)}, ${primary.longitude.toFixed(5)})${elevationRes?.meters !== null && elevationRes?.meters !== undefined ? ` · elevation ${Math.round(elevationRes.meters)}m` : ""}${censusRes?.data?.county ? ` · ${censusRes.data.county}` : ""}.`
-    : `No place matches found in OpenStreetMap or US Census for "${trimmed}".`;
+    : (censusRes?.data
+        ? `US Census matched ${censusRes.data.matchedAddress}${censusRes.data.county ? ` · ${censusRes.data.county}` : ""}.${collector.failures(["osm-nominatim"]).length > 0 ? "" : " No OpenStreetMap match."}`
+        : emptyStatus === "error"
+          ? `Could not look up "${trimmed}".`
+          : `No place matches found in OpenStreetMap or US Census for "${trimmed}".`) + collector.notChecked(geocoders);
 
   return capEvidence({
     schemaVersion: SCHEMA_VERSION,

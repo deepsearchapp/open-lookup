@@ -69,7 +69,7 @@ export const LOOKUP_RESULT_JSON_SCHEMA = {
           source: { type: "string" },
           url: { type: "string" },
           fetchedAt: { type: "string", format: "date-time" },
-          method: { type: "string", enum: ["http-get", "http-head", "dns", "local"] },
+          method: { type: "string", enum: ["http-get", "http-head", "http-post", "dns", "local"] },
           status: { type: "integer" },
           sha256: { type: "string" },
           confidence: { type: "string", enum: ["official", "verified", "inferred", "unverified"] },

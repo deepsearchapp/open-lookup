@@ -13,7 +13,8 @@ Every lookup returns the same deterministic envelope (`schemaVersion: "1.0.0"`):
 - **`candidates[]`** — distinct entities kept apart (never merges two legal entities in different jurisdictions or two accounts sharing a handle)
 - **`evidence[]`** — verifiable receipts (`source`, `url`, `fetchedAt`, `method`, `status`, `sha256`, `confidence`)
 - **`unknowns[]`** — explicit statement of what public sources did not contain and cannot prove
-- **`--compact` / `--json` / `--md`** — clean stdout for scripts and agents; diagnostics on stderr; predictable exit codes (`0` ok/not_found, `1` error, `2` usage)
+- **`status`** — `not_found` means that every source answered and none had a match. `meta.sourcesFailed` lists each source that gave no answer, with the reason
+- **`--compact` / `--json` / `--md`** — clean stdout for scripts and agents; diagnostics on stderr; predictable exit codes (`0` ok/partial/not_found, `1` error, `2` usage)
 
 ## Try it in 10 seconds (no API key)
 

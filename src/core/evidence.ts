@@ -20,6 +20,24 @@ export class EvidenceCollector {
     this.failed.push({ source, error });
   }
 
+  /** The failures of these sources, in the order given. Nothing follows from a source's silence. */
+  failures(sources: readonly string[]): LookupSourceFailure[] {
+    return sources.flatMap((source) => this.failed.filter((failure) => failure.source === source));
+  }
+
+  /** " Not checked: rdap (HTTP 429)." for the end of a summary, or an empty string. */
+  notChecked(sources: readonly string[]): string {
+    const failed = this.failures(sources);
+    return failed.length > 0 ? ` Not checked: ${failed.map(({ source, error }) => `${source} (${error})`).join(", ")}.` : "";
+  }
+
+  /** Status of a lookup without a match. It is only "not_found" if every one of these sources answered. */
+  emptyStatus(sources: readonly string[]): "not_found" | "partial" | "error" {
+    const silent = sources.filter((source) => this.failures([source]).length > 0).length;
+    if (silent === 0) return "not_found";
+    return silent < sources.length ? "partial" : "error";
+  }
+
   add(receipt: Omit<EvidenceReceipt, "id">): string {
     const existing = this.items.find(
       (item) =>
