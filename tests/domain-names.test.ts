@@ -16,6 +16,7 @@ function mockNetwork(t: TestContext, registered: string[] = []) {
   const answer: typeof fetch = async (input) => {
     const url = decodeURIComponent(String(input));
     requests.push(url);
+    if (url.startsWith("https://missing.")) throw new Error("fetch failed");
     const name = url.split("https://rdap.org/domain/")[1];
     if (!name || !registered.includes(name)) return new Response("", { status: 404 });
     const events = [{ eventAction: "registration", eventDate: "2001-02-03T00:00:00Z" }];
