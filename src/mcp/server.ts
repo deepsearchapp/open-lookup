@@ -151,9 +151,9 @@ export function createOpenLookupMcpServer(): McpServer {
     {
       title: "Lookup Phone Number (100% Local ITU/NANPA Metadata)",
       description:
-        "Parse, validate, and classify a phone number completely offline using libphonenumber-js/max (E.164, country, line type, toll-free/VoIP/premium flags, NANPA 555-01XX fictional range check). Makes zero network calls.",
+        "Parse, validate, and classify a phone number, or every number in a text, completely offline using libphonenumber-js/max (E.164, extension, country, line type, toll-free/VoIP/premium flags, numbers that regulators keep for fiction). Makes zero network calls.",
       inputSchema: {
-        phone: z.string().min(4).describe("Phone number in E.164 or national format."),
+        phone: z.string().min(1).describe("Phone number in E.164 or national format, or a text with several numbers."),
         defaultCountry: z.string().length(2).optional().describe("Optional ISO 3166-1 alpha-2 country code (e.g. US, GB, DE)."),
         deep: z.boolean().optional().describe("Optionally also run DeepSearch phone search if DEEPSEARCH_API_KEY is configured."),
         sandbox: z.boolean().optional().describe("When deep=true, use DeepSearch's unmetered public sandbox fixtures."),

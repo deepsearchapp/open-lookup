@@ -172,7 +172,7 @@ export const COMMAND_INPUT_SCHEMAS: Record<LookupKind | "auto", Record<string, u
       type: "object",
       required: ["phone"],
       properties: {
-        phone: { type: "string" },
+        phone: { type: "string", description: "Phone number, or a text with several numbers" },
         defaultCountry: { type: "string", description: "Optional ISO 3166-1 alpha-2 country code (e.g. US, GB, DE)" },
       },
     },
