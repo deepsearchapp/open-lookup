@@ -5,10 +5,12 @@ import { detectLookupKind } from "../src/core/detect.js";
 import { lookupCompany } from "../src/lookups/company.js";
 import { lookupDomain } from "../src/lookups/domain.js";
 
-/** Answers RDAP for the registered names given and nothing else, without the network. */
+/** Without the network: RDAP knows the registered names given, and every host has an address unless it starts with "missing." */
 function mockNetwork(t: TestContext, registered: string[] = []) {
   for (const method of ["resolve4", "resolve6", "resolveMx", "resolveNs", "resolveTxt", "resolveCaa"] as const) {
-    t.mock.method(Resolver.prototype, method, async () => []);
+    t.mock.method(Resolver.prototype, method, async (name: string) =>
+      method === "resolve4" && !name.startsWith("missing.") ? ["192.0.2.1"] : [],
+    );
   }
   const requests: string[] = [];
   const answer: typeof fetch = async (input) => {
@@ -37,7 +39,7 @@ describe("international domain names", () => {
     const net = mockNetwork(t, ["xn--mnchen-3ya.xn--p1ai"]);
     const res = await lookupDomain("münchen.рф", net);
     assert.equal(res.status, "ok");
-    assert.equal(res.summary, "xn--mnchen-3ya.xn--p1ai: created 2001-02-03.");
+    assert.equal(res.summary, "xn--mnchen-3ya.xn--p1ai: created 2001-02-03, 1 A record(s).");
   });
 });
 
@@ -45,15 +47,21 @@ describe("subdomains", () => {
   it("show the registration of the domain that they are part of", async (t) => {
     const net = mockNetwork(t, ["acme.example"]);
     const res = await lookupDomain("https://docs.acme.example/start", net);
-    assert.equal(res.summary, "docs.acme.example: part of acme.example, created 2001-02-03.");
+    assert.equal(res.summary, "docs.acme.example: part of acme.example, created 2001-02-03, 1 A record(s).");
     assert.equal(net.asked("rdap.org").length, 1);
+  });
+
+  it("do not exist just because the domain does", async (t) => {
+    const res = await lookupDomain("missing.acme.example", mockNetwork(t, ["acme.example"]));
+    assert.equal(res.status, "not_found");
+    assert.deepEqual(res.candidates, []);
   });
 
   it("are told apart from names under a public suffix", async (t) => {
     const net = mockNetwork(t, ["acme.co.uk", "acme.or.jp"]);
-    assert.equal((await lookupDomain("acme.co.uk", net)).summary, "acme.co.uk: created 2001-02-03.");
-    assert.equal((await lookupDomain("shop.acme.co.uk", net)).summary, "shop.acme.co.uk: part of acme.co.uk, created 2001-02-03.");
-    assert.equal((await lookupDomain("www2.acme.or.jp", net)).summary, "www2.acme.or.jp: part of acme.or.jp, created 2001-02-03.");
+    assert.equal((await lookupDomain("acme.co.uk", net)).summary, "acme.co.uk: created 2001-02-03, 1 A record(s).");
+    assert.equal((await lookupDomain("shop.acme.co.uk", net)).summary, "shop.acme.co.uk: part of acme.co.uk, created 2001-02-03, 1 A record(s).");
+    assert.equal((await lookupDomain("www2.acme.or.jp", net)).summary, "www2.acme.or.jp: part of acme.or.jp, created 2001-02-03, 1 A record(s).");
   });
 });
 

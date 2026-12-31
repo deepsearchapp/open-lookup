@@ -130,8 +130,10 @@ export async function lookupDomain(
   if (crtResult.evId) evidenceIds.push(crtResult.evId);
   evidenceIds.push(...webResult.evIds);
 
+  const registeredName = rdapResult.data?.ldhName?.toLowerCase() ?? domain;
+  const partOf = registeredName === domain ? null : `part of ${registeredName}`;
   const hasAnySignal =
-    Boolean(rdapResult.data) ||
+    (Boolean(rdapResult.data) && !partOf) ||
     dnsResult.data.a.length > 0 ||
     dnsResult.data.aaaa.length > 0 ||
     dnsResult.data.mx.length > 0 ||
@@ -146,8 +148,6 @@ export async function lookupDomain(
   }
 
   const signals: string[] = [];
-  const registeredName = rdapResult.data?.ldhName?.toLowerCase() ?? domain;
-  const partOf = registeredName === domain ? null : `part of ${registeredName}`;
   if (partOf) signals.push(`Subdomain, ${partOf}`);
   if (rdapResult.data?.registrar) signals.push(`Registrar: ${rdapResult.data.registrar}`);
   if (rdapResult.data?.createdAt) signals.push(`Created: ${rdapResult.data.createdAt.slice(0, 10)}`);
