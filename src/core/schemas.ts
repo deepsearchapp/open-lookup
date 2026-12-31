@@ -179,7 +179,7 @@ export const COMMAND_INPUT_SCHEMAS: Record<LookupKind | "auto", Record<string, u
   },
   address: {
     command: "open-lookup address <street-or-place>",
-    sources: ["OpenStreetMap Nominatim", "US Census Geocoder (for US places)", "Open-Meteo Elevation", "OpenStreetMap Overpass (nearby land-use/amenities)"],
+    sources: ["OpenStreetMap Nominatim", "US Census Geocoder (for US places)", "Elevation: USGS through OpenTopoData (US places), Open-Meteo elsewhere", "OpenStreetMap Overpass (nearby land-use/amenities)"],
     input: {
       type: "object",
       required: ["address"],

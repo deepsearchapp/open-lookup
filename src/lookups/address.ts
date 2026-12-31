@@ -1,5 +1,5 @@
 import { buildEscalationHint, EvidenceCollector, capEvidence } from "../core/evidence.js";
-import { errorMessage, fetchJson, nowIso, receiptFromHttp } from "../core/http.js";
+import { errorMessage, fetchJson, nowIso, receiptFromHttp, type FetchJsonResult } from "../core/http.js";
 import {
   SCHEMA_VERSION,
   type AddressLookupOptions,
@@ -23,8 +23,12 @@ export interface AddressLookupData {
   placeOnlyPolicy: true;
   primary: AddressPlaceCandidate | null;
   elevationMeters: number | null;
+  /** A "surface" height is measured from above, so it can include buildings and trees. */
+  elevationType: "ground" | "surface" | null;
+  /** The area around `primary`. */
   usCensus: {
-    matchedAddress: string;
+    /** Null if the US Census does not know this address, or only knows it somewhere else. */
+    matchedAddress: string | null;
     state: string | null;
     county: string | null;
     tract: string | null;
@@ -49,28 +53,114 @@ interface NominatimRow {
   address?: Record<string, string>;
 }
 
+interface UsCensusGeographies {
+  States?: Array<{ NAME?: string }>;
+  Counties?: Array<{ NAME?: string }>;
+  "Census Tracts"?: Array<{ NAME?: string; GEOID?: string }>;
+  [key: string]: Array<{ NAME?: string; BASENAME?: string }> | undefined;
+}
+
 interface UsCensusResponse {
   result?: {
+    /** The answer to an address. */
     addressMatches?: Array<{
       matchedAddress?: string;
-      geographies?: {
-        States?: Array<{ NAME?: string }>;
-        Counties?: Array<{ NAME?: string }>;
-        "Census Tracts"?: Array<{ NAME?: string; GEOID?: string }>;
-        [key: string]: Array<{ NAME?: string; BASENAME?: string }> | undefined;
-      };
+      coordinates?: { x?: number; y?: number };
+      addressComponents?: { city?: string; state?: string; zip?: string };
+      geographies?: UsCensusGeographies;
     }>;
+    /** The answer to coordinates. */
+    geographies?: UsCensusGeographies;
   };
 }
 
-interface OpenMeteoElevationResponse {
+interface UsCensusFacts {
+  data: NonNullable<AddressLookupData["usCensus"]>;
+  evId: string;
+}
+
+interface ElevationResponse {
+  /** OpenTopoData. Null where it has no data. */
+  results?: Array<{ elevation?: number | null }>;
+  /** Open-Meteo. */
   elevation?: number[];
 }
 
 interface OverpassResponse {
   elements?: Array<{
+    lat?: number;
+    lon?: number;
+    /** The middle of a way or relation. */
+    center?: { lat?: number; lon?: number };
     tags?: Record<string, string>;
   }>;
+  /** Overpass reports here, with HTTP 200, that a query ran out of time or memory. */
+  remark?: string;
+}
+
+const ELEVATION_SOURCES = [
+  {
+    // The ground heights of the US Geological Survey, whose own service often takes 10 seconds to answer.
+    source: "opentopodata-ned",
+    type: "ground",
+    url: (lat: string, lon: string) => `https://api.opentopodata.org/v1/ned10m?locations=${lat},${lon}`,
+    read: (data: ElevationResponse) => data.results?.[0]?.elevation,
+  },
+  {
+    source: "open-meteo-elevation",
+    type: "surface",
+    url: (lat: string, lon: string) => `https://api.open-meteo.com/v1/elevation?latitude=${lat}&longitude=${lon}`,
+    read: (data: ElevationResponse) => data.elevation?.[0],
+  },
+] as const;
+
+const NEARBY_KEYS = ["amenity", "public_transport", "leisure"];
+/** Central London has 11,570 of these places within 2 km: 4.3 MB. */
+const OVERPASS_MAX_BYTES = 20_000_000;
+
+/** Two sources can place the same address this far apart, as on a campus. */
+const SAME_PLACE_METERS = 500;
+
+function mapUrl(lat: number, lon: number): string {
+  return `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}`;
+}
+
+type Position = Pick<AddressPlaceCandidate, "latitude" | "longitude">;
+
+/** Close enough for places in the same town. */
+function metersBetween(a: Position, b: Position): number {
+  const eastWest = (a.longitude - b.longitude) * Math.cos((a.latitude * Math.PI) / 180);
+  return Math.hypot(a.latitude - b.latitude, eastWest) * 111_195;
+}
+
+/**
+ * Adds the US Census match, unless OpenStreetMap has it too. OpenStreetMap knows more about a place, but for some
+ * addresses it only finds the street, or the same address in another town. Then the match goes first.
+ */
+function addCensusMatch(
+  found: AddressPlaceCandidate[],
+  match: AddressPlaceCandidate,
+  query: string,
+): AddressPlaceCandidate[] {
+  const isHouse = (place: AddressPlaceCandidate) => Boolean(place.addressParts.house_number);
+  const zips: string[] = query.match(/\b\d{5}\b/g) ?? [];
+  const hasZip = (place: AddressPlaceCandidate) => zips.includes(place.addressParts.postcode?.slice(0, 5) ?? "");
+
+  const same = found.find((place) => isHouse(place) && metersBetween(place, match) <= SAME_PLACE_METERS);
+  const places = same ? found : [...found, match];
+  const [first] = found;
+  if (first && isHouse(first) && (hasZip(first) || !hasZip(match))) return places;
+  const best = same ?? match;
+  return [best, ...places.filter((place) => place !== best)];
+}
+
+/** The number that a place without a house number leaves out, as in "15 East 5th Street" for all of East 5th Street. */
+function missingNumber(query: string, place: AddressPlaceCandidate): string | undefined {
+  // The words of a question with nothing but coordinates are never in the name.
+  if (place.addressParts.house_number || !/\p{L}{3}/u.test(query)) return undefined;
+  const words = (text: string): string[] => text.toLowerCase().match(/[\p{L}\d]+/gu) ?? [];
+  const found = words(place.displayName);
+  return words(query).find((word) => /\d/.test(word) && !found.includes(word));
 }
 
 export async function lookupAddress(
@@ -103,6 +193,7 @@ export async function lookupAddress(
         placeOnlyPolicy: true,
         primary: null,
         elevationMeters: null,
+        elevationType: null,
         usCensus: null,
         nearbyContext: null,
       },
@@ -133,7 +224,7 @@ export async function lookupAddress(
             const osmType = row.osm_type ?? "node";
             const osmUrl = row.osm_id
               ? `https://www.openstreetmap.org/${osmType}/${row.osm_id}`
-              : `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}`;
+              : mapUrl(lat, lon);
             return {
               displayName: row.display_name,
               latitude: lat,
@@ -155,17 +246,36 @@ export async function lookupAddress(
     collector.recordFailure("osm-nominatim", errorMessage(err));
   }
 
+  // 2. US Census address match (if US)
+  const match = !places[0] || places[0].countryCode === "US" ? await matchUsCensus(trimmed, collector, options) : null;
+  if (match?.place) places = addCensusMatch(places, match.place, trimmed);
   const primary = places[0] ?? null;
 
-  // 2. Parallel enrichments: Elevation + US Census (if US) + Overpass nearby context
-  const shouldQueryUsCensus = !primary || primary.countryCode === "US";
-  const [elevationRes, censusRes, nearbyRes] = await Promise.all([
-    primary ? queryElevation(primary.latitude, primary.longitude, collector, options) : Promise.resolve(null),
-    shouldQueryUsCensus ? queryUsCensus(trimmed, collector, options) : Promise.resolve(null),
-    primary && includeNearby
-      ? queryOverpassNearby(primary.latitude, primary.longitude, radiusMeters, collector, options)
-      : Promise.resolve(null),
+  // 3. Parallel enrichments of that place: Elevation + US Census area (if US) + Overpass nearby context
+  const [elevationRes, areaRes, nearbyRes] = await Promise.all([
+    primary ? queryElevation(primary, collector, options) : null,
+    primary?.countryCode === "US" && primary !== match?.place ? queryUsCensusArea(primary, collector, options) : null,
+    primary && includeNearby ? queryOverpassNearby(primary, radiusMeters, collector, options) : null,
   ]);
+  // The Census can match the same street and number in another town, which says nothing about this place.
+  const ownMatch =
+    !primary || !match?.place || metersBetween(primary, match.place) <= SAME_PLACE_METERS ? match : null;
+  const usCensus = areaRes
+    ? { ...areaRes.data, matchedAddress: ownMatch?.data.matchedAddress ?? null }
+    : (ownMatch?.data ?? null);
+  const elevation = elevationRes
+    ? `${Math.round(elevationRes.meters)}m${elevationRes.type === "surface" ? " (can include buildings)" : ""}`
+    : null;
+  if (elevationRes?.type === "surface") {
+    unknowns.push(
+      "The elevation is a satellite measurement of the surface over about 90 m, so buildings and trees can make it higher than the ground.",
+    );
+  }
+  if (primary && primary === match?.place) {
+    unknowns.push(
+      "The US Census estimates a position from the house number's place along the street, so it can be off by a few hundred meters.",
+    );
+  }
 
   const candidates: CandidateIdentity[] = places.map((place, index) => {
     const signals: string[] = [
@@ -174,16 +284,18 @@ export async function lookupAddress(
     if (place.category || place.type) {
       signals.push(`Place type: ${[place.category, place.type].filter(Boolean).join("/")}`);
     }
-    if (index === 0 && elevationRes?.meters !== null && elevationRes?.meters !== undefined) {
-      signals.push(`Elevation: ${Math.round(elevationRes.meters)}m`);
+    if (index === 0 && elevation) {
+      signals.push(`Elevation: ${elevation}`);
     }
-    if (index === 0 && censusRes?.data?.county) {
-      signals.push(`US Census: ${censusRes.data.county}, ${censusRes.data.state ?? ""}`.trim());
+    if (index === 0 && usCensus?.county) {
+      signals.push(`US Census: ${usCensus.county}, ${usCensus.state ?? ""}`.trim());
     }
     const evIds = [place.evidenceId];
-    if (index === 0 && elevationRes?.evId) evIds.push(elevationRes.evId);
-    if (index === 0 && censusRes?.evId) evIds.push(censusRes.evId);
-    if (index === 0 && nearbyRes?.evId) evIds.push(nearbyRes.evId);
+    if (index === 0) {
+      for (const evId of [elevationRes?.evId, ownMatch?.evId, areaRes?.evId, nearbyRes?.evId]) {
+        if (evId && !evIds.includes(evId)) evIds.push(evId);
+      }
+    }
 
     return {
       id: `place:${place.latitude.toFixed(5)},${place.longitude.toFixed(5)}`,
@@ -205,17 +317,23 @@ export async function lookupAddress(
     };
   });
 
+  const missing = primary ? missingNumber(trimmed, primary) : undefined;
+  if (primary && missing) {
+    warnings.push(
+      `OpenStreetMap has no match for "${missing}", so this is the position of ${primary.displayName.split(",")[0]} as a whole. The address can be far from it.`,
+    );
+  }
   if (places.length > 1) {
     warnings.push(`Found ${places.length} distinct place matches; verify coordinates and city/country before selecting one.`);
   }
 
   const geocoders = ["osm-nominatim", "us-census-geocoder"];
   const emptyStatus = collector.emptyStatus(geocoders);
-  const status = primary || censusRes?.data ? "ok" : emptyStatus;
+  const status = primary || usCensus ? "ok" : emptyStatus;
   const summary = primary
-    ? `${primary.displayName} (${primary.latitude.toFixed(5)}, ${primary.longitude.toFixed(5)})${elevationRes?.meters !== null && elevationRes?.meters !== undefined ? ` · elevation ${Math.round(elevationRes.meters)}m` : ""}${censusRes?.data?.county ? ` · ${censusRes.data.county}` : ""}.`
-    : (censusRes?.data
-        ? `US Census matched ${censusRes.data.matchedAddress}${censusRes.data.county ? ` · ${censusRes.data.county}` : ""}.${collector.failures(["osm-nominatim"]).length > 0 ? "" : " No OpenStreetMap match."}`
+    ? `${primary.displayName} (${primary.latitude.toFixed(5)}, ${primary.longitude.toFixed(5)})${elevation ? ` · elevation ${elevation}` : ""}${usCensus?.county ? ` · ${usCensus.county}` : ""}.${collector.notChecked(["osm-nominatim"])}`
+    : (usCensus
+        ? `US Census matched ${usCensus.matchedAddress}${usCensus.county ? ` · ${usCensus.county}` : ""}.${collector.failures(["osm-nominatim"]).length > 0 ? "" : " No OpenStreetMap match."}`
         : emptyStatus === "error"
           ? `Could not look up "${trimmed}".`
           : `No place matches found in OpenStreetMap or US Census for "${trimmed}".`) + collector.notChecked(geocoders);
@@ -234,7 +352,8 @@ export async function lookupAddress(
       placeOnlyPolicy: true,
       primary,
       elevationMeters: elevationRes?.meters ?? null,
-      usCensus: censusRes?.data ?? null,
+      elevationType: elevationRes?.type ?? null,
+      usCensus,
       nearbyContext: nearbyRes?.data ?? null,
     },
     warnings,
@@ -249,123 +368,173 @@ export async function lookupAddress(
 }
 
 async function queryElevation(
-  lat: number,
-  lon: number,
+  place: AddressPlaceCandidate,
   collector: EvidenceCollector,
   options: AddressLookupOptions,
-): Promise<{ meters: number | null; evId: string | null }> {
-  const url = `https://api.open-meteo.com/v1/elevation?latitude=${lat.toFixed(5)}&longitude=${lon.toFixed(5)}`;
-  collector.recordQuery("open-meteo-elevation");
-  try {
-    const res = await fetchJson<OpenMeteoElevationResponse>(url, {
-      ...options,
-      timeoutMs: Math.min(options.timeoutMs ?? 6_000, 6_000),
-    });
-    if (!res.ok || !res.data || !Array.isArray(res.data.elevation)) {
-      collector.recordFailure("open-meteo-elevation", `HTTP ${res.status}`);
-      return { meters: null, evId: null };
+): Promise<{ meters: number; type: "ground" | "surface"; evId: string } | null> {
+  for (const { source, type, url, read } of ELEVATION_SOURCES) {
+    if (type === "ground" && place.countryCode !== "US") continue;
+    collector.recordQuery(source);
+    try {
+      const res = await fetchJson<ElevationResponse>(url(place.latitude.toFixed(5), place.longitude.toFixed(5)), {
+        ...options,
+        timeoutMs: Math.min(options.timeoutMs ?? 6_000, 6_000),
+      });
+      const meters = res.ok && res.data ? read(res.data) : undefined;
+      if (meters === undefined) {
+        collector.recordFailure(source, res.ok ? "unreadable answer" : `HTTP ${res.status}`);
+        continue;
+      }
+      collector.recordSuccess(source);
+      if (meters === null) continue;
+      const evId = collector.add(
+        receiptFromHttp(source, res, "verified", `Elevation of the ${type} ${Math.round(meters)}m`),
+      );
+      return { meters, type, evId };
+    } catch (err) {
+      collector.recordFailure(source, errorMessage(err));
     }
-    collector.recordSuccess("open-meteo-elevation");
-    const meters = typeof res.data.elevation[0] === "number" ? res.data.elevation[0] : null;
-    const evId =
-      meters !== null
-        ? collector.add(receiptFromHttp("open-meteo-elevation", res, "verified", `Elevation ${Math.round(meters)}m`))
-        : null;
-    return { meters, evId };
-  } catch (err) {
-    collector.recordFailure("open-meteo-elevation", errorMessage(err));
-    return { meters: null, evId: null };
   }
+  return null;
 }
 
-async function queryUsCensus(
-  address: string,
+async function askUsCensus(
+  path: "onelineaddress" | "coordinates",
+  query: Record<string, string>,
   collector: EvidenceCollector,
   options: AddressLookupOptions,
-): Promise<{ data: AddressLookupData["usCensus"]; evId: string | null }> {
-  const url = `https://geocoding.geo.census.gov/geocoder/geographies/onelineaddress?address=${encodeURIComponent(address)}&benchmark=Public_AR_Current&vintage=Current_Current&format=json`;
+): Promise<FetchJsonResult<UsCensusResponse> | null> {
+  const params = new URLSearchParams({
+    ...query,
+    benchmark: "Public_AR_Current",
+    vintage: "Current_Current",
+    format: "json",
+  });
+  const url = `https://geocoding.geo.census.gov/geocoder/geographies/${path}?${params}`;
   collector.recordQuery("us-census-geocoder");
   try {
     const res = await fetchJson<UsCensusResponse>(url, {
       ...options,
       timeoutMs: Math.min(options.timeoutMs ?? 7_000, 7_000),
     });
-    if (!res.ok || !res.data) {
-      collector.recordFailure("us-census-geocoder", `HTTP ${res.status}`);
-      return { data: null, evId: null };
+    if (res.ok && res.data) {
+      collector.recordSuccess("us-census-geocoder");
+      return res;
     }
-    collector.recordSuccess("us-census-geocoder");
-    const match = res.data.result?.addressMatches?.[0];
-    if (!match?.matchedAddress) return { data: null, evId: null };
-    const geos = match.geographies ?? {};
-    const congKey = Object.keys(geos).find((k) => k.toLowerCase().includes("congressional"));
-    const data: NonNullable<AddressLookupData["usCensus"]> = {
-      matchedAddress: match.matchedAddress,
-      state: geos.States?.[0]?.NAME ?? null,
-      county: geos.Counties?.[0]?.NAME ?? null,
-      tract: geos["Census Tracts"]?.[0]?.NAME ?? null,
-      congressionalDistrict: congKey ? geos[congKey]?.[0]?.NAME ?? null : null,
-    };
-    const evId = collector.add(
-      receiptFromHttp("us-census-geocoder", res, "official", `US Census match: ${data.matchedAddress}`),
-    );
-    return { data, evId };
+    collector.recordFailure("us-census-geocoder", `HTTP ${res.status}`);
   } catch (err) {
     collector.recordFailure("us-census-geocoder", errorMessage(err));
-    return { data: null, evId: null };
   }
+  return null;
+}
+
+function usCensusFacts(geos: UsCensusGeographies, matchedAddress: string | null): UsCensusFacts["data"] {
+  const congKey = Object.keys(geos).find((k) => k.toLowerCase().includes("congressional"));
+  return {
+    matchedAddress,
+    state: geos.States?.[0]?.NAME ?? null,
+    county: geos.Counties?.[0]?.NAME ?? null,
+    tract: geos["Census Tracts"]?.[0]?.NAME ?? null,
+    congressionalDistrict: congKey ? geos[congKey]?.[0]?.NAME ?? null : null,
+  };
+}
+
+async function matchUsCensus(
+  address: string,
+  collector: EvidenceCollector,
+  options: AddressLookupOptions,
+): Promise<(UsCensusFacts & { place: AddressPlaceCandidate | null }) | null> {
+  const res = await askUsCensus("onelineaddress", { address }, collector, options);
+  const match = res?.data?.result?.addressMatches?.[0];
+  if (!res || !match?.matchedAddress) return null;
+  const evId = collector.add(
+    receiptFromHttp("us-census-geocoder", res, "official", `US Census match: ${match.matchedAddress}`),
+  );
+  const { x, y } = match.coordinates ?? {};
+  const { city, state, zip } = match.addressComponents ?? {};
+  const place: AddressPlaceCandidate | null =
+    x === undefined || y === undefined
+      ? null
+      : {
+          displayName: match.matchedAddress,
+          latitude: y,
+          longitude: x,
+          category: null,
+          type: "address",
+          countryCode: "US",
+          addressParts: { ...(city && { city }), ...(state && { state }), ...(zip && { postcode: zip }) },
+          osmUrl: mapUrl(y, x),
+          evidenceId: evId,
+        };
+  return { data: usCensusFacts(match.geographies ?? {}, match.matchedAddress), evId, place };
+}
+
+/** The county, tract and district around a place. */
+async function queryUsCensusArea(
+  place: AddressPlaceCandidate,
+  collector: EvidenceCollector,
+  options: AddressLookupOptions,
+): Promise<UsCensusFacts | null> {
+  const at = { x: String(place.longitude), y: String(place.latitude) };
+  const res = await askUsCensus("coordinates", at, collector, options);
+  const data = usCensusFacts(res?.data?.result?.geographies ?? {}, null);
+  if (!res || !data.state) return null;
+  const area = [data.tract, data.county, data.state].filter(Boolean).join(", ");
+  return { data, evId: collector.add(receiptFromHttp("us-census-geocoder", res, "official", `US Census area: ${area}`)) };
 }
 
 async function queryOverpassNearby(
-  lat: number,
-  lon: number,
+  place: AddressPlaceCandidate,
   radiusMeters: number,
   collector: EvidenceCollector,
   options: AddressLookupOptions,
-): Promise<{ data: AddressLookupData["nearbyContext"]; evId: string | null }> {
-  const query = `[out:json][timeout:3];(node(around:${radiusMeters},${lat.toFixed(5)},${lon.toFixed(5)})[amenity];node(around:${radiusMeters},${lat.toFixed(5)},${lon.toFixed(5)})[public_transport];node(around:${radiusMeters},${lat.toFixed(5)},${lon.toFixed(5)})[leisure];);out tags 40;`;
+): Promise<{ data: AddressLookupData["nearbyContext"]; evId: string } | null> {
+  const around = `(around:${radiusMeters},${place.latitude.toFixed(5)},${place.longitude.toFixed(5)})`;
+  const query = `[out:json][timeout:3];(${NEARBY_KEYS.map((key) => `nwr${around}[${key}];`).join("")});out tags center;`;
   const url = `https://overpass-api.de/api/interpreter?data=${encodeURIComponent(query)}`;
   collector.recordQuery("osm-overpass");
   try {
     const res = await fetchJson<OverpassResponse>(url, {
       ...options,
-      timeoutMs: Math.min(options.timeoutMs ?? 3_500, 3_500),
+      timeoutMs: Math.min(options.timeoutMs ?? 6_000, 6_000),
+      maxBytes: OVERPASS_MAX_BYTES,
     });
-    if (!res.ok || !res.data || !Array.isArray(res.data.elements)) {
-      collector.recordFailure("osm-overpass", `HTTP ${res.status}`);
-      return { data: null, evId: null };
+    const { elements, remark } = res.data ?? {};
+    if (!res.ok || !Array.isArray(elements) || remark?.startsWith("runtime error")) {
+      collector.recordFailure("osm-overpass", remark ?? (res.ok ? "unreadable answer" : `HTTP ${res.status}`));
+      return null;
     }
     collector.recordSuccess("osm-overpass");
-    const counts: Record<string, number> = {};
-    const samplePlaces: Array<{ name: string; category: string }> = [];
-    for (const el of res.data.elements) {
-      const tags = el.tags;
-      if (!tags) continue;
-      const category = tags.amenity ?? tags.public_transport ?? tags.leisure;
+    const counts = new Map<string, number>();
+    const named: Array<{ name: string; category: string; meters: number }> = [];
+    for (const { tags = {}, center, ...node } of elements) {
+      const category = NEARBY_KEYS.map((key) => tags[key]).find(Boolean);
       if (!category) continue;
-      counts[category] = (counts[category] ?? 0) + 1;
-      if (tags.name && samplePlaces.length < 10) {
-        samplePlaces.push({ name: tags.name, category });
-      }
+      counts.set(category, (counts.get(category) ?? 0) + 1);
+      const { lat: latitude = 0, lon: longitude = 0 } = center ?? node;
+      if (tags.name) named.push({ name: tags.name, category, meters: metersBetween(place, { latitude, longitude }) });
     }
     const evId = collector.add(
       receiptFromHttp(
         "osm-overpass",
         res,
         "verified",
-        `${res.data.elements.length} nearby OSM feature(s) within ${radiusMeters}m`,
+        `${elements.length} nearby OSM feature(s) within ${radiusMeters}m`,
       ),
     );
     return {
       data: {
         radiusMeters,
-        countsByCategory: counts,
-        samplePlaces,
+        countsByCategory: Object.fromEntries([...counts].sort(([, a], [, b]) => b - a)),
+        samplePlaces: named
+          .sort((a, b) => a.meters - b.meters)
+          .slice(0, 10)
+          .map(({ name, category }) => ({ name, category })),
       },
       evId,
     };
   } catch (err) {
     collector.recordFailure("osm-overpass", errorMessage(err));
-    return { data: null, evId: null };
+    return null;
   }
 }
