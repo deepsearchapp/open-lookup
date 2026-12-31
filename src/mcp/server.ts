@@ -194,7 +194,7 @@ export function createOpenLookupMcpServer(): McpServer {
     {
       title: "Inspect Photo Provenance (Local EXIF/XMP/PNG/C2PA)",
       description:
-        "Inspect a local image file (never uploaded anywhere) or a public image URL for SHA-256 hash, format, dimensions, EXIF/IPTC/XMP/GPS metadata, PNG AI-generation text chunks, and C2PA Content Credentials JUMBF markers.",
+        "Inspect a local image file (never uploaded anywhere) or a public image URL for SHA-256 hash, format, dimensions, EXIF/IPTC/XMP/GPS metadata, AI-generation labels, and what its C2PA Content Credentials say (read, not verified).",
       inputSchema: {
         target: z.string().min(1).describe("Local file path or public http(s) image URL."),
         allowRemote: z.boolean().optional().describe("Allow fetching remote http(s) URLs (default true)."),

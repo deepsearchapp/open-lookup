@@ -35,7 +35,7 @@ Lookup commands (zero API keys required):
   vin <17-char-vin>   ISO 3779 check-digit + NHTSA vPIC decode + NHTSA recalls & complaints
   phone <number>      100% local ITU/NANPA validation, E.164, line type (0 network calls)
   address <place>     OSM Nominatim + US Census Geocoder + elevation + nearby OSM (place-only)
-  photo <path|url>    Local SHA-256, dimensions, EXIF/XMP/GPS, PNG AI chunks, C2PA markers
+  photo <path|url>    Local SHA-256, dimensions, EXIF/XMP/GPS, AI labels, C2PA Content Credentials
   auto <input>        Auto-detect input type and run the right lookup
 
 Agent & utility commands:

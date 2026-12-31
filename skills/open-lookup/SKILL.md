@@ -41,7 +41,7 @@ open-lookup photo ./photo.jpg --json
 - `lookup_vin` — local ISO 3779 check-digit + NHTSA vPIC + recalls + complaints
 - `lookup_phone` — 100% offline ITU/NANPA numbering-plan validation (0 network calls)
 - `lookup_address` — OSM Nominatim, US Census Geocoder, elevation, nearby OSM (place-only)
-- `lookup_photo` — local EXIF/IPTC/XMP/GPS, PNG AI chunks, C2PA JUMBF markers (never uploads local files)
+- `lookup_photo` — local EXIF/IPTC/XMP/GPS, AI labels, C2PA Content Credentials (never uploads local files)
 - `deepsearch_escalate` — optional DeepSearch API escalation (`DEEPSEARCH_API_KEY` or `sandbox: true`)
 
 ## Escalating to DeepSearch
