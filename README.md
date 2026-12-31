@@ -46,7 +46,7 @@ npx -y github:deepsearchapp/open-lookup photo ./image.jpg --json
 
 | Command / MCP tool | Public sources & local engines | Key design guardrail |
 | --- | --- | --- |
-| `company` / `lookup_company` | SEC EDGAR (`company_tickers` + `submissions`), GLEIF LEI, GitHub Orgs, optional domain RDAP/DNS | Keeps every legal entity & jurisdiction as a separate candidate |
+| `company` / `lookup_company` | SEC EDGAR (`company_tickers` + `submissions`), GLEIF LEI, GitHub Orgs, optional domain RDAP/DNS | Keeps every legal entity & jurisdiction as a separate candidate, starting with a group's parent company |
 | `handle` / `lookup_handle` | GitHub, Hacker News, Bluesky, Reddit, npm, PyPI, Hugging Face, ORCID, Keybase | Never merges matching usernames; surfaces verified `crossLinkHints` separately |
 | `domain` / `lookup_domain` | RDAP (`rdap.org`), live DNS (`A/AAAA/MX/NS/TXT/SPF/DMARC/CAA`), `crt.sh` CT logs, `robots.txt`/`llms.txt`/`security.txt`, page metadata | Distinguishes infrastructure configuration from corporate affiliation |
 | `email` / `lookup_email` | RFC syntax, role/disposable classification, domain MX/SPF/DMARC, Gravatar SHA-256, `keys.openpgp.org` | Never queries breach databases or private inbox providers |
