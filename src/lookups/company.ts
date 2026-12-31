@@ -7,7 +7,8 @@ import {
   type LookupOptions,
   type LookupResult,
 } from "../types.js";
-import { lookupDomain, normalizeDomain, type DomainLookupData } from "./domain.js";
+import { isDomainName, nameInDomain, normalizeDomain } from "../core/domain-name.js";
+import { lookupDomain, type DomainLookupData } from "./domain.js";
 
 export interface GleifEntityRecord {
   lei: string;
@@ -104,16 +105,9 @@ export async function lookupCompany(
     };
   }
 
-  const inferredDomain =
-    options.domain
-      ? normalizeDomain(options.domain)
-      : /^(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}$/i.test(trimmed)
-        ? normalizeDomain(trimmed)
-        : null;
-
-  const searchTerm = inferredDomain && trimmed.includes(".")
-    ? inferredDomain.split(".")[0]!
-    : trimmed;
+  const queryDomain = isDomainName(normalizeDomain(trimmed)) ? normalizeDomain(trimmed) : null;
+  const inferredDomain = options.domain ? normalizeDomain(options.domain) : queryDomain;
+  const searchTerm = queryDomain ? nameInDomain(queryDomain) : trimmed;
 
   const [gleifEntities, secFilers, githubOrgs, domainLookupRes] = await Promise.all([
     queryGleif(searchTerm, limit, collector, options),

@@ -1,4 +1,5 @@
 import { Resolver } from "node:dns/promises";
+import { isDomainName, normalizeDomain, registeredNames } from "../core/domain-name.js";
 import { buildEscalationHint, EvidenceCollector, capEvidence } from "../core/evidence.js";
 import { errorMessage, fetchJson, fetchText, nowIso, receiptFromHttp } from "../core/http.js";
 import {
@@ -49,22 +50,6 @@ export interface DomainLookupData {
   };
 }
 
-export function normalizeDomain(input: string): string {
-  const trimmed = input.trim().toLowerCase();
-  if (/^https?:\/\//i.test(trimmed)) {
-    try {
-      return new URL(trimmed).hostname.toLowerCase().replace(/^www\./, "");
-    } catch {
-      // fall through
-    }
-  }
-  return trimmed
-    .replace(/^www\./, "")
-    .replace(/\/.*$/, "")
-    .replace(/:\d+$/, "")
-    .replace(/\.$/, "");
-}
-
 export function inferMailProvider(mxHosts: string[]): string | null {
   const joined = mxHosts.join(" ").toLowerCase();
   if (joined.includes("google.com") || joined.includes("googlemail.com")) return "Google Workspace";
@@ -110,7 +95,7 @@ export async function lookupDomain(
     "DNS and CT logs show infrastructure configuration, not corporate affiliation or site trustworthiness.",
   ];
 
-  if (!/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/.test(domain)) {
+  if (!isDomainName(domain)) {
     warnings.push(`"${rawDomain}" does not look like a valid DNS domain name.`);
     return {
       schemaVersion: SCHEMA_VERSION,
@@ -161,6 +146,9 @@ export async function lookupDomain(
   }
 
   const signals: string[] = [];
+  const registeredName = rdapResult.data?.ldhName?.toLowerCase() ?? domain;
+  const partOf = registeredName === domain ? null : `part of ${registeredName}`;
+  if (partOf) signals.push(`Subdomain, ${partOf}`);
   if (rdapResult.data?.registrar) signals.push(`Registrar: ${rdapResult.data.registrar}`);
   if (rdapResult.data?.createdAt) signals.push(`Created: ${rdapResult.data.createdAt.slice(0, 10)}`);
   if (dnsResult.data.mailProviderHint) signals.push(`Mail: ${dnsResult.data.mailProviderHint}`);
@@ -180,6 +168,7 @@ export async function lookupDomain(
           kind: "domain",
           confidence: 0.96,
           summary: [
+            partOf,
             rdapResult.data?.registrar ? `Registrar ${rdapResult.data.registrar}` : null,
             rdapResult.data?.createdAt ? `registered ${rdapResult.data.createdAt.slice(0, 10)}` : null,
             dnsResult.data.mailProviderHint ? `mail via ${dnsResult.data.mailProviderHint}` : null,
@@ -215,6 +204,7 @@ export async function lookupDomain(
     status: hasAnySignal ? "ok" : "not_found",
     summary: hasAnySignal
       ? `${domain}: ${[
+          partOf,
           rdapResult.data?.registrar ? `registrar ${rdapResult.data.registrar}` : null,
           rdapResult.data?.createdAt ? `created ${rdapResult.data.createdAt.slice(0, 10)}` : null,
           dnsResult.data.a.length ? `${dnsResult.data.a.length} A record(s)` : null,
@@ -248,10 +238,12 @@ async function queryRdap(
   collector: EvidenceCollector,
   options: LookupOptions,
 ): Promise<{ data: DomainLookupData["rdap"]; evId: string | null }> {
-  const url = `https://rdap.org/domain/${encodeURIComponent(domain)}`;
+  const query = (name: string) => fetchJson<RdapResponse>(`https://rdap.org/domain/${encodeURIComponent(name)}`, options);
   collector.recordQuery("rdap");
   try {
-    const res = await fetchJson<RdapResponse>(url, options);
+    const [name, longer] = registeredNames(domain);
+    let res = await query(name!);
+    if (res.status === 404 && longer) res = await query(longer);
     if (!res.ok || !res.data) {
       if (res.status === 404) {
         collector.recordSuccess("rdap");
@@ -277,7 +269,7 @@ async function queryRdap(
     }
 
     const rdapData: DomainLookupData["rdap"] = {
-      ldhName: res.data.ldhName ?? domain,
+      ldhName: res.data.ldhName ?? null,
       handle: res.data.handle ?? null,
       status: res.data.status ?? [],
       registrar,

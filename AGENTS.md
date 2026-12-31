@@ -15,6 +15,7 @@
 - `src/core/http.ts` — Timeout-bounded native `fetch` wrapper with descriptive `User-Agent` and SHA-256 response digests.
 - `src/core/evidence.ts` — Deduplicating `EvidenceCollector` (`ev_1..ev_n`) and source status tracker.
 - `src/core/detect.ts` — Smart entity classifier for `open-lookup auto`.
+- `src/core/domain-name.ts` — Normalizes domains, including international names, and finds the registered part.
 - `src/core/format.ts` — Markdown, pretty JSON, and compact JSON formatters.
 - `src/core/schemas.ts` — Self-describing JSON Schema generator.
 - `src/lookups/*.ts` — Independent lookup modules (`company`, `handle`, `domain`, `email`, `vin`, `phone`, `address`, `photo`, `auto`).
