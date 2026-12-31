@@ -123,6 +123,12 @@ export async function lookupCompany(
   ]);
 
   let domainSummary: DomainLookupData | null = null;
+  if (domainLookupRes) {
+    const { sourcesSucceeded, sourcesFailed } = domainLookupRes.meta;
+    for (const source of sourcesSucceeded) collector.recordSuccess(source);
+    for (const { source, error } of sourcesFailed) collector.recordFailure(source, error);
+    if (domainLookupRes.status === "error") warnings.push(domainLookupRes.summary);
+  }
   if (domainLookupRes && domainLookupRes.status !== "error") {
     domainSummary = domainLookupRes.data;
     for (const ev of domainLookupRes.evidence) {
@@ -239,11 +245,15 @@ export async function lookupCompany(
     );
   }
 
-  const status = candidates.length > 0 || domainSummary ? "ok" : "not_found";
+  const registries = ["sec-edgar", "gleif-lei", "github-org", ...(domainLookupRes ? ["rdap", "dns"] : [])];
+  const emptyStatus = collector.emptyStatus(registries);
+  const status = candidates.length > 0 || domainLookupRes?.status === "ok" ? "ok" : emptyStatus;
   const summary =
-    candidates.length > 0
+    (candidates.length > 0
       ? `Found ${secFilers.length} SEC filer(s), ${gleifEntities.length} GLEIF legal entity record(s), and ${githubOrgs.length} GitHub org(s) for "${trimmed}".`
-      : `No SEC EDGAR, GLEIF LEI, or GitHub org records matched "${trimmed}".`;
+      : emptyStatus === "error"
+        ? `Could not check "${trimmed}" in any registry.`
+        : `No SEC EDGAR, GLEIF LEI, or GitHub org records matched "${trimmed}".`) + collector.notChecked(registries);
 
   return capEvidence({
     schemaVersion: SCHEMA_VERSION,

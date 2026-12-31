@@ -80,7 +80,8 @@ function buildSignal(timeoutMs: number, external?: AbortSignal): {
 export async function fetchText(
   url: string,
   options: LookupOptions & {
-    method?: "GET" | "HEAD";
+    method?: "GET" | "HEAD" | "POST";
+    body?: string;
     headers?: Record<string, string>;
     maxBytes?: number;
   } = {},
@@ -93,6 +94,7 @@ export async function fetchText(
   try {
     const res = await fetchImpl(url, {
       method: options.method ?? "GET",
+      body: options.body,
       redirect: "follow",
       headers: {
         "User-Agent": options.userAgent ?? DEFAULT_USER_AGENT,
@@ -245,7 +247,7 @@ export function receiptFromHttp(
   res: Pick<FetchTextResult, "finalUrl" | "fetchedAt" | "status" | "sha256">,
   confidence: EvidenceConfidence,
   excerpt?: string,
-  method: "http-get" | "http-head" = "http-get",
+  method: "http-get" | "http-head" | "http-post" = "http-get",
 ): Omit<EvidenceReceipt, "id"> {
   return {
     source,

@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { Resolver } from "node:dns/promises";
+import { describe, it, type TestContext } from "node:test";
 import { escalateToDeepSearch } from "../src/deepsearch/client.js";
 import { lookupAddress } from "../src/lookups/address.js";
 import { lookupCompany } from "../src/lookups/company.js";
+import { lookupDomain } from "../src/lookups/domain.js";
 import { lookupEmail } from "../src/lookups/email.js";
 import { lookupHandle } from "../src/lookups/handle.js";
+import { lookupVin } from "../src/lookups/vin.js";
 
 function jsonResp(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), {
@@ -12,6 +15,178 @@ function jsonResp(body: unknown, status = 200, headers: Record<string, string> =
     headers: { "content-type": "application/json", ...headers },
   });
 }
+
+type DnsMethod = "resolve4" | "resolve6" | "resolveMx" | "resolveNs" | "resolveTxt" | "resolveCaa";
+
+/** Answers every DNS query without the network. A string is an error code. */
+function mockDns(t: TestContext, answers: Partial<Record<DnsMethod, unknown[] | string>> = {}, otherwise = "ENODATA") {
+  for (const method of ["resolve4", "resolve6", "resolveMx", "resolveNs", "resolveTxt", "resolveCaa"] as const) {
+    t.mock.method(Resolver.prototype, method, async () => {
+      const answer = answers[method] ?? otherwise;
+      if (typeof answer === "string") throw Object.assign(new Error(`query ${answer}`), { code: answer });
+      return answer;
+    });
+  }
+}
+
+const everySource = (status: number): typeof fetch => async () => new Response("", { status });
+
+describe("sources that give no answer", () => {
+  it("does not call a handle missing when platforms could not be checked", async () => {
+    const silent = await lookupHandle("ada", { fetch: everySource(429) });
+    assert.equal(silent.status, "error");
+    assert.match(silent.summary, /^Could not check "ada" on any platform\. Not checked: .*handle-github \(HTTP 429\)/);
+
+    const some: typeof fetch = async (input) => new Response("null", { status: String(input).includes("reddit") ? 403 : 404 });
+    const partial = await lookupHandle("ada", { platforms: ["github", "bluesky", "reddit"], fetch: some });
+    assert.equal(partial.status, "partial");
+    assert.match(partial.summary, /across 2 checked platform\(s\)\. Not checked: handle-reddit \(HTTP 403\)\.$/);
+    assert.deepEqual(partial.data.platformsChecked, ["github", "bluesky"]);
+
+    const checked = await lookupHandle("ada", { platforms: ["github", "bluesky"], fetch: everySource(404) });
+    assert.equal(checked.status, "not_found");
+    assert.match(checked.summary, /across 2 checked platform\(s\)\.$/);
+  });
+
+  it("does not count ORCID as checked for a name that is not an ORCID iD", async () => {
+    const res = await lookupHandle("ada", { platforms: ["orcid"], fetch: everySource(404) });
+    assert.equal(res.status, "error");
+    assert.deepEqual(res.data.platformsChecked, []);
+    assert.match(res.warnings.join(), /not an ORCID iD/);
+  });
+
+  it("says that a company, a vehicle or a place could not be checked", async () => {
+    const company = await lookupCompany("Acme", { fetch: everySource(503) });
+    assert.equal(company.status, "error");
+    assert.match(company.summary, /^Could not check "Acme" in any registry\. Not checked: .*sec-edgar \(HTTP 503\)/);
+
+    const vin = await lookupVin("1HGCM82633A004352", { fetch: everySource(503) });
+    assert.equal(vin.status, "partial");
+    assert.match(vin.summary, /the vehicle is unknown\. Not checked: nhtsa-vpic \(HTTP 503\)\.$/);
+
+    const address = await lookupAddress("1 Example Street", { fetch: everySource(503) });
+    assert.equal(address.status, "error");
+    assert.match(address.summary, /^Could not look up "1 Example Street"\. Not checked: osm-nominatim/);
+  });
+
+  it("keeps what the domain lookup of a company could not check", async (t) => {
+    mockDns(t, {}, "ETIMEOUT");
+    const noRegistry: typeof fetch = async (input) => {
+      const url = String(input);
+      if (/sec\.gov|gleif\.org/.test(url)) return jsonResp({});
+      if (url.startsWith("https://acme.example")) throw new Error("fetch failed");
+      return new Response("", { status: url.includes("rdap.org") ? 429 : 404 });
+    };
+    const res = await lookupCompany("Acme", { domain: "acme.example", fetch: noRegistry });
+    assert.equal(res.status, "partial");
+    assert.match(res.summary, /^No SEC EDGAR, GLEIF LEI, or GitHub org records matched "Acme"\. Not checked: rdap \(HTTP 429\), dns \(query ETIMEOUT\)\.$/);
+
+    const invalid = await lookupCompany("Acme", { domain: "not a domain", fetch: noRegistry });
+    assert.match(invalid.warnings.join(), /Invalid domain name "not a domain"/);
+  });
+
+  it("reports a US Census match when OpenStreetMap has none", async () => {
+    const census: typeof fetch = async (input) =>
+      String(input).includes("census.gov")
+        ? jsonResp({ result: { addressMatches: [{ matchedAddress: "1 EXAMPLE ST, SPRINGFIELD, IL, 62701" }] } })
+        : jsonResp([]);
+    const res = await lookupAddress("1 Example St, Springfield, IL", { fetch: census });
+    assert.equal(res.status, "ok");
+    assert.match(res.summary, /^US Census matched 1 EXAMPLE ST, SPRINGFIELD, IL, 62701\. No OpenStreetMap match\.$/);
+  });
+});
+
+describe("lookupHandle on PyPI", () => {
+  const packages = (...names: string[]) =>
+    `<?xml version='1.0'?><methodResponse><params><param><value><array><data>${names
+      .map((name) => `<value><array><data><value><string>Owner</string></value><value><string>${name}</string></value></data></array></value>`)
+      .join("")}</data></array></value></param></params></methodResponse>`;
+  const pypi = async (body: string) => {
+    const seen: RequestInit[] = [];
+    const answer: typeof fetch = async (_input, init) => {
+      seen.push(init ?? {});
+      return new Response(body, { status: 200 });
+    };
+    return { seen, res: await lookupHandle("ada", { platforms: ["pypi"], fetch: answer }) };
+  };
+
+  it("lists the packages of an account", async () => {
+    const { res, seen } = await pypi(packages("engine", "notes", "engine"));
+    assert.equal(seen[0]?.method, "POST");
+    assert.match(String(seen[0]?.body), /user_packages.*<string>ada<\/string>/);
+    assert.equal(res.status, "ok");
+    assert.equal(res.data.profiles[0]?.metrics.packages, 2);
+    assert.equal(res.evidence[0]?.method, "http-post");
+  });
+
+  it("never takes a browser check for a profile", async () => {
+    assert.equal((await pypi(packages())).res.status, "not_found");
+    assert.equal((await pypi("<html><title>Client Challenge</title></html>")).res.status, "error");
+    assert.equal((await pypi("<methodResponse><fault>Too many requests</fault></methodResponse>")).res.status, "error");
+  });
+});
+
+describe("lookupDomain", () => {
+  const site = (files: Record<string, [string, string]>): typeof fetch => async (input) => {
+    const { pathname } = new URL(String(input));
+    const [type, body] = files[pathname] ?? ["text/html", "<!doctype html><title>Acme</title>"];
+    return String(input).startsWith("https://acme.example/") || String(input) === "https://acme.example"
+      ? new Response(body, { headers: { "content-type": type } })
+      : new Response("", { status: 404 });
+  };
+
+  it("only reports text files that a site really has", async (t) => {
+    mockDns(t);
+    const none = await lookupDomain("acme.example", { fetch: site({}) });
+    assert.deepEqual(
+      [none.data.webSignals.hasRobotsTxt, none.data.webSignals.hasLlmsTxt, none.data.webSignals.hasSecurityTxt],
+      [false, false, false],
+    );
+    assert.ok(!none.evidence.some(({ source }) => source.startsWith("well-known")));
+
+    const some = await lookupDomain("acme.example", {
+      fetch: site({ "/llms.txt": ["text/markdown", "# Acme"], "/robots.txt": ["text/plain", "<!DOCTYPE html>"] }),
+    });
+    assert.equal(some.data.webSignals.hasLlmsTxt, true);
+    assert.equal(some.data.webSignals.hasRobotsTxt, false);
+    assert.equal(some.evidence.find(({ source }) => source === "well-known-llms")?.method, "http-get");
+  });
+
+  it("is not_found only if RDAP and DNS answered", async (t) => {
+    mockDns(t, {}, "ENOTFOUND");
+    const offline: typeof fetch = async (input) => {
+      if (String(input).includes("rdap.org")) return new Response("", { status: 404 });
+      throw new Error("fetch failed");
+    };
+    assert.equal((await lookupDomain("acme.example", { fetch: offline })).status, "not_found");
+    mockDns(t, {}, "ETIMEOUT");
+    const partial = await lookupDomain("acme.example", { fetch: offline });
+    assert.equal(partial.status, "partial");
+    assert.match(partial.summary, /Not checked: dns \(query ETIMEOUT\)/);
+    const failed = await lookupDomain("acme.example", { fetch: async () => { throw new Error("fetch failed"); } });
+    assert.equal(failed.status, "error");
+  });
+
+  it("does not report a missing SPF or DMARC record when DNS gave no answer for it", async (t) => {
+    mockDns(t, { resolveMx: [{ exchange: "mx.acme.example", priority: 10 }], resolveTxt: "ESERVFAIL" });
+    const res = await lookupDomain("acme.example", { fetch: everySource(404) });
+    assert.ok(!res.warnings.some((w) => w.includes("no SPF") || w.includes("no DMARC")));
+    assert.match(res.warnings.join(), /no answer for TXT, DMARC/);
+    assert.match(res.evidence.find(({ source }) => source === "dns")?.excerpt ?? "", /MX=1, NS=0, SPF=\?, DMARC=\?/);
+  });
+
+  it("gives up on DNS after the timeout", async (t) => {
+    const waiting: Array<(reason: Error) => void> = [];
+    for (const method of ["resolve4", "resolve6", "resolveMx", "resolveNs", "resolveTxt", "resolveCaa"] as const) {
+      t.mock.method(Resolver.prototype, method, () => new Promise((_, reject) => waiting.push(reject)));
+    }
+    t.mock.method(Resolver.prototype, "cancel", () => {
+      for (const reject of waiting) reject(Object.assign(new Error("cancelled"), { code: "ECANCELLED" }));
+    });
+    const res = await lookupDomain("acme.example", { fetch: everySource(404), timeoutMs: 20 });
+    assert.deepEqual(res.meta.sourcesFailed.find(({ source }) => source === "dns")?.error, "no answer in time");
+  });
+});
 
 describe("lookupCompany", () => {
   it("keeps distinct SEC and GLEIF legal entities separate across jurisdictions", async () => {
@@ -152,6 +327,22 @@ describe("lookupEmail", () => {
     assert.equal(res.data.classification.isRoleAddress, true);
     assert.equal(res.data.gravatar?.profileFound, true);
     assert.equal(res.data.openPgp.keyFound, true);
+  });
+
+  it("tells a domain that refuses mail from one without MX records or without an answer", async (t) => {
+    const about = async (mx: unknown[] | string) => {
+      mockDns(t, { resolveMx: mx });
+      const res = await lookupEmail("ada@acme.example", { fetch: everySource(404) });
+      return [res.data.domainMail.hasMx, res.status, res.summary] as const;
+    };
+    assert.deepEqual(await about([{ exchange: "", priority: 0 }]), [
+      false, "partial", "ada@acme.example: domain accepts no mail (null MX), Gravatar none, OpenPGP none.",
+    ]);
+    assert.deepEqual(await about("ENODATA"), [false, "partial", "ada@acme.example: no MX, Gravatar none, OpenPGP none."]);
+    assert.deepEqual(await about("ETIMEOUT"), [false, "partial", "ada@acme.example: MX not checked, Gravatar none, OpenPGP none."]);
+    assert.deepEqual(await about([{ exchange: "mx.acme.example", priority: 5 }]), [
+      true, "ok", "ada@acme.example: MX active (mx.acme.example), Gravatar none, OpenPGP none.",
+    ]);
   });
 });
 
