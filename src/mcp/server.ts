@@ -111,7 +111,7 @@ export function createOpenLookupMcpServer(): McpServer {
     {
       title: "Lookup Email (DNS + Gravatar + OpenPGP)",
       description:
-        "Check email syntax, role/disposable classification, domain MX/SPF/DMARC posture, public Gravatar profile/avatar (via SHA-256), and public OpenPGP keys on keys.openpgp.org. Never queries breach databases.",
+        "Check email syntax, role/webmail/alias/disposable classification, domain MX/SPF/DMARC posture, public Gravatar profile/avatar (via SHA-256), public OpenPGP keys on keys.openpgp.org, and the GitHub account of a no-reply address. Never queries breach databases.",
       inputSchema: {
         email: z.string().min(3).describe("Email address to inspect."),
         deep: z.boolean().optional().describe("Optionally also run DeepSearch email search if DEEPSEARCH_API_KEY is configured."),

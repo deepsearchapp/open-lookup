@@ -145,7 +145,7 @@ export const COMMAND_INPUT_SCHEMAS: Record<LookupKind | "auto", Record<string, u
   },
   email: {
     command: "open-lookup email <address>",
-    sources: ["Local RFC syntax + role/disposable checks", "Domain MX/SPF/DMARC DNS", "Gravatar SHA-256 profile/avatar", "keys.openpgp.org", "Keybase"],
+    sources: ["Local syntax, role, webmail and alias checks", "Public list of disposable domains (disposable-email-domains)", "Domain MX/SPF/DMARC DNS", "Gravatar SHA-256 profile/avatar", "keys.openpgp.org", "GitHub (only for its no-reply addresses)"],
     input: {
       type: "object",
       required: ["email"],

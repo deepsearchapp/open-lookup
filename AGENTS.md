@@ -17,6 +17,8 @@
 - `src/core/detect.ts` — Smart entity classifier for `open-lookup auto`.
 - `src/core/domain-name.ts` — Normalizes domains, including international names, and finds the registered part.
 - `src/core/format.ts` — Markdown, pretty JSON, and compact JSON formatters.
+- `src/core/email-address.ts` — Finds the email addresses in a text.
+- `src/core/mail-domains.ts` — Tells personal mailboxes, aliases and disposable addresses from an organization's own mail domain.
 - `src/core/schemas.ts` — Self-describing JSON Schema generator.
 - `src/lookups/*.ts` — Independent lookup modules (`company`, `handle`, `domain`, `email`, `vin`, `phone`, `address`, `photo`, `auto`).
 - `src/deepsearch/client.ts` — Optional escalation client for DeepSearch's public API (`DEEPSEARCH_API_KEY` or unmetered `--sandbox`).
