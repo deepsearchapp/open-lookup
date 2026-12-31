@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import type { LookupKind } from "../types.js";
+import { isDomainName, normalizeDomain } from "./domain-name.js";
 
 export interface DetectionResult {
   kind: LookupKind;
@@ -10,7 +11,6 @@ export interface DetectionResult {
 
 const VIN_REGEX = /^[A-HJ-NPR-Z0-9]{17}$/i;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
-const DOMAIN_REGEX = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/i;
 const IMAGE_EXT_REGEX = /\.(?:jpe?g|png|webp|tiff?|heic|heif|avif|gif)$/i;
 const HANDLE_REGEX = /^@[a-z0-9][a-z0-9._-]{0,38}$/i;
 const PHONE_CHARS_REGEX = /^\+?[\d\s().-]{7,20}$/;
@@ -104,11 +104,11 @@ export function detectLookupKind(rawInput: string): DetectionResult {
   }
 
   // 7. Bare domain name
-  const cleanedDomain = trimmed.toLowerCase().replace(/^www\./, "").replace(/\/.*$/, "");
-  if (!trimmed.includes(" ") && DOMAIN_REGEX.test(cleanedDomain)) {
+  const domain = normalizeDomain(trimmed);
+  if (!trimmed.includes(" ") && isDomainName(domain)) {
     return {
       kind: "domain",
-      normalized: cleanedDomain,
+      normalized: domain,
       confidence: 0.94,
       reason: "Input matches a DNS domain name.",
     };

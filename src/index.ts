@@ -36,7 +36,8 @@ export {
   detectC2paMarkers,
   type PhotoLookupData,
 } from "./lookups/photo.js";
-export { lookupDomain, normalizeDomain, inferMailProvider, type DomainLookupData } from "./lookups/domain.js";
+export { normalizeDomain } from "./core/domain-name.js";
+export { lookupDomain, inferMailProvider, type DomainLookupData } from "./lookups/domain.js";
 export { lookupEmail, type EmailLookupData } from "./lookups/email.js";
 export {
   lookupHandle,
