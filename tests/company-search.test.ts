@@ -30,12 +30,13 @@ const gleif = (entities: Entity[], total = entities.length) =>
     })),
   }));
 
+/** GLEIF ignores accents, but it takes the dot of "İ" for a part of the word. */
+const wordsOf = (text: string) =>
+  [...text.toLowerCase()].map((letter) => (letter === "ı" ? "i" : letter.normalize("NFKD")[0])).join("").split(/[\s."]+/).filter(Boolean);
+
 /** GLEIF only finds an entity if one of its names has every word of a searched name. Commas separate the searched names. */
 const matches = (searched: string) => ({ name, also = "", formerly = "" }: Entity) =>
-  searched.split(",").some((one) => {
-    const words = one.toLowerCase().split(/[\s."]+/).filter(Boolean);
-    return [name, also, formerly].some((known) => words.every((word) => known.toLowerCase().split(/[\s."]+/).includes(word)));
-  });
+  searched.split(",").some((one) => [name, also, formerly].some((known) => wordsOf(one).every((word) => wordsOf(known).includes(word))));
 
 /**
  * Answers without the network. "main" are the oldest current companies in GLEIF and "closest" the closest names.
@@ -123,6 +124,25 @@ describe("company names in GLEIF", () => {
     assert.deepEqual((await search("Acme Limited", { registered })).searched, ["Acme Limited,Acme,Acme.com", "Acme Limited"]);
     assert.deepEqual((await search("Acme Trading", { registered })).searched, ["Acme Trading", "Acme Trading"]);
     assert.deepEqual((await search("Acme Tools Ltd", { registered })).searched, ["Acme Tools Ltd,Acme Tools", "Acme Tools Ltd", "Acme Tools"]);
+  });
+
+  it("finds a Turkish name, which GLEIF has with a dotted capital İ", async () => {
+    const registered = [{ name: "TÜRKİYE İŞ BANKASI ANONİM ŞİRKETİ" }, { name: "DSM Grup Danışmanlık İletişim ve Satış Ticaret Anonim Şirketi" }, { name: "PETKIM PETROKIMYA" }];
+    for (const [query, name] of [
+      ["Türkiye İş Bankası", registered[0]!.name],
+      ["TÜRKİYE İŞ BANKASI A.Ş.", registered[0]!.name],
+      ["Turkiye Is Bankasi", registered[0]!.name],
+      ["DSM GRUP DANIŞMANLIK İLETİŞİM VE SATIŞ TİCARET A.Ş.", registered[1]!.name],
+      ["PETKİM PETROKİMYA", registered[2]!.name],
+    ] as const) {
+      assert.deepEqual((await search(query, { registered })).names, [name], query);
+    }
+  });
+
+  it("only tries the spellings with İ if nothing else fits, and not too many of them", async () => {
+    assert.equal((await search("Mini", { registered: [{ name: "MINI LIMITED" }] })).searched.length, 2);
+    assert.deepEqual((await search("Mini", {})).searched[2]?.split(","), ["Mİnİ", "Mİni", "Minİ"]);
+    assert.equal((await search("Initial Mining Limited Divisions International", {})).searched[2]?.split(",").length, 31);
   });
 
   it("puts a company first if the query is its full name in another language, or its former one", async () => {

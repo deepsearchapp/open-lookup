@@ -449,6 +449,20 @@ function spellings(name: string): string[] {
   return [...new Set([name, name.replace(initials, "$1."), name.replace(initials, "$1. ")])];
 }
 
+/** GLEIF tells the Turkish "İ" from "i", so it has "TÜRKİYE İŞ BANKASI" but finds nothing for "Türkiye İş Bankası". */
+function turkishSpellings(name: string): string[] {
+  if (/[ğışİĞŞ]/.test(name)) {
+    const small = name.toLocaleLowerCase("tr");
+    const capitalized = small.replace(/(?<!\p{L})\p{L}/gu, (letter) => letter.toLocaleUpperCase("tr"));
+    return [name.toLocaleUpperCase("tr"), capitalized, name.replaceAll("İ", "I")];
+  }
+  // Without Turkish letters every "i" can be either of them. Five give 32 spellings, so a long name loses its last words.
+  const words = name.split(" ");
+  while (words.join(" ").split(/i/i).length > 6) words.pop();
+  const [start = "", ...rest] = words.join(" ").split(/i/i);
+  return rest.reduce((all, part) => all.flatMap((known) => [`${known}İ${part}`, `${known}i${part}`]), [start]).slice(0, -1);
+}
+
 async function queryGleif(
   query: string,
   limit: number,
@@ -492,7 +506,8 @@ async function queryGleif(
   const isFound = answers.some(
     (answer) => answer.status === "fulfilled" && answer.value.records.some((record) => bestFit(record, (found) => nameFit(found, query)) >= 2.5),
   );
-  if (shortName !== name && !isFound) answers.push(...(await Promise.allSettled([read(spellings(shortName), "page[size]=25", "entities")])));
+  const others = [...(shortName === name ? [] : spellings(shortName)), ...turkishSpellings(shortName)];
+  if (!isFound && others.length > 0) answers.push(...(await Promise.allSettled([read(others, "page[size]=25", "entities")])));
   const failure = answers.find((answer) => answer.status === "rejected");
   if (failure) collector.recordFailure("gleif-lei", errorMessage(failure.reason));
   else collector.recordSuccess("gleif-lei");
