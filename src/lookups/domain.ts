@@ -19,6 +19,9 @@ import { registryServer } from "../core/registries.js";
 
 export { inferMailProvider };
 
+export const OWNER_CAUTION =
+  "The organization that registered a domain or holds its certificate can also be a parent company, an IT subsidiary, an agency or a hosting company.";
+
 export interface DomainLookupData {
   domain: string;
   rdap: {
@@ -143,8 +146,7 @@ export async function lookupDomain(
   const holder = certificate.holder?.organization ?? null;
   if (registrant || holder) {
     // Instead of the note that owners are usually hidden.
-    unknowns[0] =
-      "The organization that registered a domain or holds its certificate can also be a parent company, an IT subsidiary, an agency or a hosting company.";
+    unknowns[0] = OWNER_CAUTION;
   }
   if (rdapResult.data?.terms) {
     unknowns.push(`The registry has terms for using this registration data: ${rdapResult.data.terms}`);

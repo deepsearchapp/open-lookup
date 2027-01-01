@@ -8,7 +8,7 @@ import {
   type LookupResult,
 } from "../types.js";
 import { isDomainName, isNameWithInitials, nameInDomain, normalizeDomain } from "../core/domain-name.js";
-import { lookupDomain, type DomainLookupData } from "./domain.js";
+import { lookupDomain, OWNER_CAUTION, type DomainLookupData } from "./domain.js";
 
 /** SEC EDGAR requires a plain "AppName ContactEmail" without URLs or parentheses. */
 export const SEC_USER_AGENT = "DeepSearch open-lookup support@deepsearch.app";
@@ -117,7 +117,7 @@ export async function lookupCompany(
   const inferredDomain = options.domain ? normalizeDomain(options.domain) : queryDomain;
   const searchTerm = queryDomain ? nameInDomain(queryDomain) : trimmed;
 
-  const [gleifEntities, secFilers, githubOrgs, domainLookupRes] = await Promise.all([
+  const [namedEntities, namedFilers, githubOrgs, domainLookupRes] = await Promise.all([
     queryGleif(searchTerm, limit, collector, options, warnings),
     querySecEdgar(searchTerm, limit, collector, options),
     queryGitHubOrgs(searchTerm, collector, options),
@@ -147,6 +147,30 @@ export async function lookupCompany(
     }
   }
 
+  // A website often names its owner, and a search for the brand doesn't find that: trendyol.com belongs to DSM Grup.
+  const owners = domainSummary ? ownersOf(domainSummary) : [];
+  const ownerAmong = (names: string[]) => owners.find((owner) => names.some((name) => isSameName(name, owner)));
+  const ownerOfFiler = (filer: SecCompanyRecord) => ownerAmong(namesOfFiler(filer));
+  const ownerOfEntity = (entity: GleifEntityRecord) => ownerAmong(namesOfEntity(entity));
+  const isFound = namedFilers.some(ownerOfFiler) || namedEntities.some(ownerOfEntity);
+  const more = await Promise.all(
+    (isFound ? [] : owners).map((owner) =>
+      Promise.all([querySecEdgar(owner, limit, collector, options), queryGleif(owner, limit, collector, options, [])]),
+    ),
+  );
+  const ownerNote = `Has the name that ${inferredDomain} gives its owner: `;
+  const ownerSignal = (owner: string | undefined) => (owner ? [ownerNote + owner] : []);
+
+  // The owner can be a subsidiary or a new parent company, so a large company with the searched name stays before it.
+  const placeOf = (names: string[], isLarge: boolean) =>
+    owners.length === 0 || (isLarge && names.some((name) => isSameName(name, searchTerm))) ? 0 : ownerAmong(names) ? 1 : 2;
+  const placeOfFiler = (filer: SecCompanyRecord) => (filer.ticker === trimmed ? 0 : placeOf(namesOfFiler(filer), true));
+  const placeOfEntity = (entity: GleifEntityRecord) => placeOf(namesOfEntity(entity), entity.isGroupParent);
+  const ownFilers = more.flatMap(([filers]) => filers.filter(ownerOfFiler));
+  const ownEntities = more.flatMap(([, entities]) => entities.filter(ownerOfEntity));
+  const secFilers = inOrder([...namedFilers, ...ownFilers], placeOfFiler, ({ cik }) => cik).slice(0, limit);
+  const gleifEntities = inOrder([...namedEntities, ...ownEntities], placeOfEntity, ({ lei }) => lei).slice(0, limit);
+
   const candidates: CandidateIdentity[] = [];
 
   for (const sec of secFilers) {
@@ -172,6 +196,7 @@ export async function lookupCompany(
         stateOfIncorporation: sec.stateOfIncorporation,
       },
       signals: [
+        ...ownerSignal(ownerOfFiler(sec)),
         `SEC Ticker: ${sec.ticker}`,
         ...(sec.sicDescription ? [`SIC: ${sec.sicDescription}`] : []),
         ...(sec.recentFilings.slice(0, 3).map((f) => `${f.form} filed ${f.filingDate}`)),
@@ -201,6 +226,7 @@ export async function lookupCompany(
         status: ent.status,
       },
       signals: [
+        ...ownerSignal(ownerOfEntity(ent)),
         `GLEIF Legal Entity Identifier: ${ent.lei}`,
         ...(ent.isGroupParent ? ["Parent company of a group"] : []),
         ...(ent.otherNames.length > 0 ? [`Also known as: ${ent.otherNames.slice(0, 3).join("; ")}`] : []),
@@ -244,6 +270,21 @@ export async function lookupCompany(
     });
   }
 
+  const places = new Map<string, number>([
+    ...secFilers.map((filer) => [`sec:CIK${filer.cik}`, placeOfFiler(filer)] as const),
+    ...gleifEntities.map((entity) => [`gleif:${entity.lei}`, placeOfEntity(entity)] as const),
+  ]);
+  candidates.sort((a, b) => (places.get(a.id) ?? 2) - (places.get(b.id) ?? 2));
+
+  if (owners.length > 0) unknowns.push(OWNER_CAUTION);
+  const isOwnerShown = secFilers.some(ownerOfFiler) || gleifEntities.some(ownerOfEntity);
+  if (domainSummary && secFilers.length + gleifEntities.length > 0 && !isOwnerShown) {
+    warnings.push(
+      owners.length > 0
+        ? `None of the SEC and GLEIF records has the name that ${inferredDomain} gives its owner: ${owners.join(" or ")}. They can be other companies.`
+        : `Found no company name in the certificate or registration of ${inferredDomain}, so the SEC and GLEIF records match by name only and can be other companies. Look for the legal name in the website's terms or privacy policy, and search for that.`,
+    );
+  }
   if (candidates.length > 1) {
     warnings.push(
       `Found ${candidates.length} distinct corporate/registry candidates across sources. Confirm jurisdiction and registration ID before assuming they are the same legal entity.`,
@@ -288,6 +329,13 @@ export async function lookupCompany(
   }, options.maxEvidence);
 }
 
+/** The organizations in a website's certificate and in the registration of its domain. A subdomain has no registration of its own. */
+function ownersOf({ domain, certificateHolder, rdap }: DomainLookupData): string[] {
+  const registrant = (rdap?.ldhName?.toLowerCase() ?? domain) === domain ? rdap?.registrant : null;
+  const names = [certificateHolder?.organization, registrant].filter((name) => typeof name === "string");
+  return names.filter((name, i) => coreName(name) && names.findIndex((other) => isSameName(other, name)) === i);
+}
+
 interface GleifApiResponse {
   meta?: { pagination?: { total?: number } };
   data?: Array<{
@@ -313,8 +361,15 @@ interface GleifApiResponse {
   }>;
 }
 
-const LEGAL_FORM =
-  / (?:com|inc|incorporated|llc|corp|corporation|ltd|limited|company|co|plc|p l c|lp|llp|gmbh|ag|se|kg|kgaa|bv|b v|nv|n v|sa|s a|sas|sarl|s a r l|srl|s r l|spa|s p a|ab|as|a s|oyj?|aktiengesellschaft|aktiebolag)$/;
+// "S.A. de C.V." and "Public Limited Company" lose one part after the other.
+const LEGAL_FORM = new RegExp(
+  ` (?:${[
+    "com|inc|incorporated|corp|corporation|company|co|llc|l l c|lp|l p|llp|plc|p l c|ltd|limited|unlimited|public|private|pvt|pty|pte",
+    "ag|aktiengesellschaft|gmbh|m b h|se|kg|kgaa|bv|b v|nv|n v|sa|s a|societe anonyme|sas|sarl|s a r l|s ar l|srl|s r l|spa|s p a",
+    "ab|ab publ|aktiebolag|as|a s|aps|oyj?|sl|s l|lda|ltda|limitada|sa de cv|s a de c v|sab de cv|s a b de c v|s de rl de cv|s de r l de c v",
+    "s r o|d o o|sp z o o|spolka akcyjna|anonim sirketi|bhd|berhad|tbk|jsc|pjsc",
+  ].join("|")})$`,
+);
 
 const LATIN_LETTERS: Record<string, string> = { æ: "ae", œ: "oe", ø: "o", ß: "ss", ł: "l", đ: "d", ð: "d", þ: "th", ı: "i" };
 
@@ -337,6 +392,25 @@ function coreName(name: string): string {
   let core = plainName(name).replace(/^the /, "");
   while (LEGAL_FORM.test(core)) core = core.replace(LEGAL_FORM, "");
   return core;
+}
+
+/** The SEC adds a state, a country or "ADR" to some names: "Tailored Brands, Inc. / DE". */
+function withoutState(title: string): string {
+  return title.replace(/\s*\/\s*[A-Z]{2,3}\s*\/?$/, "");
+}
+
+const namesOfFiler = ({ title }: SecCompanyRecord) => [withoutState(title)];
+const namesOfEntity = ({ legalName, otherNames, formerNames }: GleifEntityRecord) => [legalName, ...otherNames, ...formerNames];
+
+/** Each record once, sorted by its place. Records with the same place keep their order. */
+function inOrder<T>(records: T[], placeOf: (record: T) => number, idOf: (record: T) => string): T[] {
+  const unique = [...new Map(records.map((record) => [idOf(record), record])).values()];
+  return unique.sort((a, b) => placeOf(a) - placeOf(b));
+}
+
+/** Whether two names differ only in the legal form, spaces and punctuation: "VusionGroup" and "VUSION GROUP S.A.". */
+function isSameName(a: string, b: string): boolean {
+  return coreName(a).replaceAll(" ", "") === coreName(b).replaceAll(" ", "");
 }
 
 /** 3 for the same name, 2 if a name starts with the query, 1 if it contains the query, 0 if not. Only whole words count. */
@@ -506,7 +580,7 @@ async function querySecEdgar(
     // A company has one entry for each of its tickers.
     const filers = new Set<number>();
     const scored = entries
-      .map((entry) => ({ entry, score: entry.ticker.toUpperCase() === ticker ? 4 : nameFit(entry.title, query) }))
+      .map((entry) => ({ entry, score: entry.ticker.toUpperCase() === ticker ? 4 : nameFit(withoutState(entry.title), query) }))
       .filter((item) => item.score > 0)
       .sort((a, b) => b.score - a.score)
       .filter(({ entry }) => !filers.has(entry.cik_str) && filers.add(entry.cik_str))
