@@ -1,14 +1,19 @@
 import { Resolver } from "node:dns/promises";
+import { isIP } from "node:net";
 import { isDomainName, normalizeDomain, registeredNames } from "../core/domain-name.js";
 import { inferMailProvider } from "../core/mail-providers.js";
 import { buildEscalationHint, EvidenceCollector, capEvidence } from "../core/evidence.js";
-import { errorMessage, fetchJson, fetchText, nowIso, receiptFromHttp, type FetchTextResult } from "../core/http.js";
+import { readPage } from "../core/html.js";
+import { errorMessage, fetchBytes, fetchJson, fetchText, nowIso, receiptFromHttp, type FetchBytesResult, type FetchTextResult } from "../core/http.js";
 import {
   SCHEMA_VERSION,
   type CandidateIdentity,
   type LookupOptions,
   type LookupResult,
 } from "../types.js";
+import { readCertificate, type CertificateHolder } from "../core/certificate.js";
+import { registrantName, registrarName, type RdapEntity } from "../core/rdap-contacts.js";
+import { registryServer } from "../core/registries.js";
 
 export { inferMailProvider };
 
@@ -19,10 +24,14 @@ export interface DomainLookupData {
     handle: string | null;
     status: string[];
     registrar: string | null;
+    /** The organization that registered the domain. Null if nobody publishes it, it is hidden, or it is a person. */
+    registrant: string | null;
     createdAt: string | null;
     updatedAt: string | null;
     expiresAt: string | null;
     nameservers: string[];
+    /** The registry's terms for using this data: a link, or the text if there is none. */
+    terms: string | null;
   } | null;
   dns: {
     a: string[];
@@ -42,6 +51,8 @@ export interface DomainLookupData {
     subdomainsSample: string[];
     issuersSample: string[];
   } | null;
+  /** The organization in the website's certificate. Null if the certificate only names the domain. */
+  certificateHolder: CertificateHolder | null;
   webSignals: {
     reachable: boolean;
     finalUrl: string | null;
@@ -61,10 +72,9 @@ interface RdapResponse {
   status?: string[];
   events?: Array<{ eventAction?: string; eventDate?: string }>;
   nameservers?: Array<{ ldhName?: string }>;
-  entities?: Array<{
-    roles?: string[];
-    vcardArray?: [string, Array<[string, Record<string, unknown>, string, unknown]>];
-  }>;
+  entities?: RdapEntity[];
+  links?: Array<{ rel?: string; href?: string }>;
+  notices?: Array<{ title?: string; description?: string[]; links?: Array<{ href?: string }> }>;
 }
 
 interface CrtShRow {
@@ -95,7 +105,9 @@ export async function lookupDomain(
       retrievedAt: nowIso(),
       mode: "free-public",
       status: "error",
-      summary: `Invalid domain name "${rawDomain}".`,
+      summary: isIP(domain) || isIP(rawDomain.trim())
+        ? `"${rawDomain}" is an IP address, and open-lookup only looks up domain names.`
+        : `Invalid domain name "${rawDomain}".`,
       candidates: [],
       data: emptyDomainData(domain),
       warnings,
@@ -105,20 +117,39 @@ export async function lookupDomain(
     };
   }
 
+  const readingCertificate = queryCertificate(domain, collector, options);
   const evidenceIds: string[] = [];
 
   // Run RDAP, DNS, crt.sh, and web signals in parallel
+  const dns = queryDns(domain, collector, options);
   const [rdapResult, dnsResult, crtResult, webResult] = await Promise.all([
     queryRdap(domain, collector, options),
-    queryDns(domain, collector, options),
+    dns,
     queryCrtSh(domain, collector, options),
-    queryWebSignals(domain, collector, options),
+    queryWebSignals(domain, collector, options, dns.then(({ evId }) => evId !== null)),
   ]);
+  warnings.push(...webResult.warnings);
 
-  if (rdapResult.evId) evidenceIds.push(rdapResult.evId);
+  evidenceIds.push(...rdapResult.evIds);
   if (dnsResult.evId) evidenceIds.push(dnsResult.evId);
   if (crtResult.evId) evidenceIds.push(crtResult.evId);
   evidenceIds.push(...webResult.evIds);
+  const certificate = await readingCertificate;
+  if (certificate.evId) evidenceIds.push(certificate.evId);
+
+  const registrant = rdapResult.data?.registrant ?? null;
+  const holder = certificate.holder?.organization ?? null;
+  if (registrant || holder) {
+    // Instead of the note that owners are usually hidden.
+    unknowns[0] =
+      "The organization that registered a domain or holds its certificate can also be a parent company, an IT subsidiary, an agency or a hosting company.";
+  }
+  if (rdapResult.data?.terms) {
+    unknowns.push(`The registry has terms for using this registration data: ${rdapResult.data.terms}`);
+  }
+  if (rdapResult.registrarTerms) {
+    unknowns.push(`The registrar has terms for using this registration data: ${rdapResult.registrarTerms}`);
+  }
 
   const registeredName = rdapResult.data?.ldhName?.toLowerCase() ?? domain;
   const partOf = registeredName === domain ? null : `part of ${registeredName}`;
@@ -147,12 +178,15 @@ export async function lookupDomain(
   const mail = dnsResult.data.mailProviderHint ?? dnsResult.data.mx[0]?.exchange;
   const signals: string[] = [];
   if (partOf) signals.push(`Subdomain, ${partOf}`);
+  if (holder) signals.push(`Website certificate issued to: ${holder}`);
+  if (registrant) signals.push(`Registered by: ${registrant}`);
   if (rdapResult.data?.registrar) signals.push(`Registrar: ${rdapResult.data.registrar}`);
   if (rdapResult.data?.createdAt) signals.push(`Created: ${rdapResult.data.createdAt.slice(0, 10)}`);
   if (mail) signals.push(`Mail: ${mail}`);
   if (dnsResult.data.nullMx) signals.push("Null MX: accepts no mail");
   if (dnsResult.data.spf) signals.push("SPF present");
   if (dnsResult.data.dmarc) signals.push("DMARC present");
+  if (webResult.redirectsTo) signals.push(`Redirects to ${webResult.redirectsTo}`);
   if (webResult.data.hasLlmsTxt) signals.push("Publishes /llms.txt");
   if (webResult.data.hasSecurityTxt) signals.push("Publishes /.well-known/security.txt");
   if (crtResult.data && crtResult.data.subdomainsSample.length > 0) {
@@ -163,20 +197,25 @@ export async function lookupDomain(
     ? [
         {
           id: `domain:${domain}`,
-          label: webResult.data.title ? `${domain} (${webResult.data.title})` : domain,
+          label: webResult.data.title && !webResult.redirectsTo ? `${domain} (${webResult.data.title})` : domain,
           kind: "domain",
           confidence: 0.96,
           summary: [
             partOf,
+            holder ? `Certificate issued to ${holder}` : null,
+            registrant ? `Registered by ${registrant}` : null,
             rdapResult.data?.registrar ? `Registrar ${rdapResult.data.registrar}` : null,
             rdapResult.data?.createdAt ? `registered ${rdapResult.data.createdAt.slice(0, 10)}` : null,
             dnsResult.data.mailProviderHint ? `mail via ${dnsResult.data.mailProviderHint}` : null,
-            webResult.data.reachable ? `HTTP ${webResult.data.status}` : "web unreachable",
+            webResult.data.status ? `HTTP ${webResult.data.status}` : "web unreachable",
+            webResult.redirectsTo ? `redirects to ${webResult.redirectsTo}` : null,
           ]
             .filter(Boolean)
             .join(" · "),
           identifiers: {
             domain,
+            certificateHolder: holder,
+            registrant,
             registrar: rdapResult.data?.registrar ?? null,
             createdAt: rdapResult.data?.createdAt ?? null,
             expiresAt: rdapResult.data?.expiresAt ?? null,
@@ -204,11 +243,14 @@ export async function lookupDomain(
     summary: hasAnySignal
       ? `${domain}: ${[
           partOf,
+          holder ? `certificate issued to ${holder}` : null,
+          registrant ? `registered by ${registrant}` : null,
           rdapResult.data?.registrar ? `registrar ${rdapResult.data.registrar}` : null,
           rdapResult.data?.createdAt ? `created ${rdapResult.data.createdAt.slice(0, 10)}` : null,
           dnsResult.data.a.length ? `${dnsResult.data.a.length} A record(s)` : null,
           mail ? `mail ${mail}` : null,
           dnsResult.data.nullMx ? "accepts no mail" : null,
+          webResult.redirectsTo ? `redirects to ${webResult.redirectsTo}` : null,
           webResult.data.hasLlmsTxt ? "llms.txt found" : null,
         ]
           .filter(Boolean)
@@ -220,6 +262,7 @@ export async function lookupDomain(
       rdap: rdapResult.data,
       dns: dnsResult.data,
       certificates: crtResult.data,
+      certificateHolder: certificate.holder,
       webSignals: webResult.data,
     },
     warnings,
@@ -237,68 +280,113 @@ async function queryRdap(
   domain: string,
   collector: EvidenceCollector,
   options: LookupOptions,
-): Promise<{ data: DomainLookupData["rdap"]; evId: string | null }> {
-  const query = (name: string) => fetchJson<RdapResponse>(`https://rdap.org/domain/${encodeURIComponent(name)}`, options);
+): Promise<{ data: DomainLookupData["rdap"]; registrarTerms?: string | null; evIds: string[] }> {
   collector.recordQuery("rdap");
   try {
+    const ending = domain.split(".").at(-1)!;
+    const server = await registryServer(ending, options);
+    if (!server) {
+      collector.recordFailure("rdap", `no RDAP service for .${ending}`);
+      return { data: null, evIds: [] };
+    }
+    const headers = { Accept: "application/rdap+json, application/json" };
+    const query = (name: string) =>
+      fetchJson<RdapResponse>(`${server}domain/${encodeURIComponent(name)}`, { ...options, headers });
     const [name, longer] = registeredNames(domain);
     let res = await query(name!);
-    if (res.status === 404 && longer) res = await query(longer);
+    if (longer && (res.status === 400 || res.status === 404)) {
+      res = await query(longer);
+    } else if (longer && res.ok && ending.length === 2) {
+      // Countries' registries also have records of endings that many domains share, such as gouv.fr.
+      const own = await query(longer).catch(() => null);
+      if (own?.data?.events?.length) res = own;
+    }
     if (!res.ok || !res.data) {
       if (res.text.includes("No RDAP service")) {
-        // rdap.org's own 404 for a TLD like .de or .io. It says nothing about the domain.
-        collector.recordFailure("rdap", `no RDAP service for .${domain.split(".").at(-1)}`);
-        return { data: null, evId: null };
+        // rdap.org's own 404 for a TLD like .it or .se. It says nothing about the domain.
+        collector.recordFailure("rdap", `no RDAP service for .${ending}`);
+        return { data: null, evIds: [] };
       }
       if (res.status === 404) {
         collector.recordSuccess("rdap");
-        return { data: null, evId: null };
+        return { data: null, evIds: [] };
       }
       collector.recordFailure("rdap", `HTTP ${res.status}`);
-      return { data: null, evId: null };
+      return { data: null, evIds: [] };
     }
     collector.recordSuccess("rdap");
     const events = res.data.events ?? [];
     const findEvent = (action: string) =>
       events.find((e) => e.eventAction?.toLowerCase() === action)?.eventDate ?? null;
 
-    let registrar: string | null = null;
-    for (const ent of res.data.entities ?? []) {
-      if (ent.roles?.includes("registrar") && Array.isArray(ent.vcardArray?.[1])) {
-        const fn = ent.vcardArray[1].find((item) => item[0] === "fn");
-        if (fn && typeof fn[3] === "string") {
-          registrar = fn[3];
-          break;
-        }
-      }
-    }
+    const registrar =
+      (res.data.entities ?? [])
+        .filter((entity) => entity.roles?.includes("registrar"))
+        .map(registrarName)
+        .find(Boolean) ?? null;
 
     const rdapData: DomainLookupData["rdap"] = {
       ldhName: res.data.ldhName ?? null,
       handle: res.data.handle ?? null,
       status: res.data.status ?? [],
       registrar,
+      registrant: registrantName(res.data.entities),
       createdAt: findEvent("registration"),
       updatedAt: findEvent("last changed"),
       expiresAt: findEvent("expiration"),
       nameservers: (res.data.nameservers ?? [])
-        .map((n) => n.ldhName)
+        .map((n) => n.ldhName?.toLowerCase().replace(/\.$/, ""))
         .filter((n): n is string => Boolean(n)),
+      terms: termsOfUse(res.data),
     };
 
-    const evId = collector.add(
-      receiptFromHttp(
-        "rdap",
-        res,
-        "official",
-        `${rdapData.registrar ?? "registrar redacted"}, created ${rdapData.createdAt?.slice(0, 10) ?? "unknown"}`,
+    const registeredBy = rdapData.registrant ? `, registered by ${rdapData.registrant}` : "";
+    const evIds = [
+      collector.add(
+        receiptFromHttp(
+          "rdap",
+          res,
+          "official",
+          `${rdapData.registrar ?? "registrar redacted"}, created ${rdapData.createdAt?.slice(0, 10) ?? "unknown"}${registeredBy}`,
+        ),
       ),
-    );
-    return { data: rdapData, evId };
+    ];
+    // The registry of .com and others doesn't know who registered a domain, and links to the registrar's answer.
+    const link = res.data.links?.find(({ rel, href }) => rel === "related" && /^https:.*\/domain\//i.test(href ?? ""))?.href;
+    if (rdapData.registrant || !link || link.startsWith(server)) return { data: rdapData, evIds };
+    const answer = await queryRegistrar(link, collector, { ...options, headers });
+    if (!answer) return { data: rdapData, evIds };
+    return { data: { ...rdapData, registrant: answer.registrant }, registrarTerms: answer.terms, evIds: [...evIds, answer.evId] };
   } catch (err) {
     collector.recordFailure("rdap", errorMessage(err));
-    return { data: null, evId: null };
+    return { data: null, evIds: [] };
   }
+}
+
+async function queryRegistrar(
+  url: string,
+  collector: EvidenceCollector,
+  options: LookupOptions & { headers: Record<string, string> },
+): Promise<{ registrant: string; terms: string | null; evId: string } | null> {
+  collector.recordQuery("registrar");
+  try {
+    const res = await fetchJson<RdapResponse>(url, { ...options, timeoutMs: Math.min(options.timeoutMs ?? 3_500, 3_500) });
+    if (!res.ok || !res.data) throw new Error(`HTTP ${res.status}`);
+    collector.recordSuccess("registrar");
+    const registrant = registrantName(res.data.entities);
+    if (!registrant) return null;
+    const evId = collector.add(receiptFromHttp("registrar", res, "official", `Registered by ${registrant}`));
+    return { registrant, terms: termsOfUse(res.data), evId };
+  } catch (err) {
+    collector.recordFailure("registrar", errorMessage(err));
+    return null;
+  }
+}
+
+/** The terms for using registration data: a link, or the text if there is none. */
+function termsOfUse({ notices }: RdapResponse): string | null {
+  const terms = notices?.find(({ title }) => /\bterms\b|\buse\b.*\bpolicy\b/i.test(title ?? ""));
+  return terms?.links?.find(({ href }) => href)?.href ?? ([terms?.description].flat().join(" ").trim() || null);
 }
 
 const DNS_QUERIES = ["A", "AAAA", "MX", "NS", "TXT", "DMARC", "CAA"] as const;
@@ -451,6 +539,23 @@ async function queryCrtSh(
   }
 }
 
+async function queryCertificate(
+  domain: string,
+  collector: EvidenceCollector,
+  options: LookupOptions,
+): Promise<{ holder: CertificateHolder | null; evId: string | null }> {
+  // A caller with its own fetch decides how requests travel, for example through a proxy, so don't connect directly.
+  if (options.fetch) return { holder: null, evId: null };
+  collector.recordQuery("tls-certificate");
+  const limits = { timeoutMs: Math.min(options.timeoutMs ?? 3_500, 3_500), signal: options.signal };
+  const [main, www] = await Promise.allSettled([readCertificate(domain, limits), readCertificate(`www.${domain}`, limits)]);
+  const certificates = [main, www].flatMap((answer) => (answer.status === "fulfilled" ? [answer.value] : []));
+  if (main.status === "fulfilled" || certificates.length > 0) collector.recordSuccess("tls-certificate");
+  else collector.recordFailure("tls-certificate", errorMessage(main.reason));
+  const named = certificates.find(({ holder }) => holder);
+  return { holder: named?.holder ?? null, evId: named ? collector.add(named.receipt) : null };
+}
+
 /** Many sites answer a path they don't have with an HTML page and status 200, and some refuse HEAD, so read the file. */
 function isTextFile(result: PromiseSettledResult<FetchTextResult>): result is PromiseFulfilledResult<FetchTextResult> {
   if (result.status === "rejected" || !result.value.ok) return false;
@@ -458,61 +563,100 @@ function isTextFile(result: PromiseSettledResult<FetchTextResult>): result is Pr
   return !contentType.includes("html") && text.trim() !== "" && !/^\s*<(?:!doctype|html|head|\?xml)/i.test(text);
 }
 
+const PAGE_HEADERS = { Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5" };
+
+/**
+ * Finds the home page. About one domain in ten gives no answer at https://<domain>
+ * but has its site at "www." or only without HTTPS.
+ */
+async function fetchHomePage(
+  domain: string,
+  options: LookupOptions,
+  inDns: Promise<boolean>,
+): Promise<{ page: FetchBytesResult; missed: string | null }> {
+  const started = Date.now();
+  const read = (origin: string) => {
+    // A site that never answers may hold up the lookup for about 9 seconds in all.
+    const left = Math.max(started + 9_000 - Date.now(), 1_000);
+    const timeoutMs = Math.min(options.timeoutMs ?? 6_000, 6_000, left);
+    return fetchBytes(origin, { ...options, timeoutMs, maxBytes: 500_000, headers: PAGE_HEADERS });
+  };
+  try {
+    return { page: await read(`https://${domain}`), missed: null };
+  } catch (error) {
+    if (!(await inDns)) throw error;
+    const others = [`https://www.${domain}`, `http://${domain}`, `http://www.${domain}`];
+    const answers = (await Promise.allSettled(others.map(read))).flatMap((answer) =>
+      answer.status === "fulfilled" ? [answer.value] : [],
+    );
+    const page = answers.find(({ ok }) => ok) ?? answers[0];
+    if (!page) throw error;
+    return { page, missed: failureReason(error) };
+  }
+}
+
+/** Node says only "fetch failed" and keeps the reason, such as CERT_HAS_EXPIRED, in the cause. */
+function failureReason(error: unknown): string {
+  const cause = error instanceof Error ? (error.cause as { code?: string; message?: string } | undefined) : undefined;
+  return cause?.code || cause?.message || errorMessage(error);
+}
+
+/** The host that a page is on, if it is neither the domain nor a part or parent of it. */
+function otherSite(url: URL, domain: string): string | null {
+  const host = url.hostname.replace(/^www\./, "");
+  return host === domain || host.endsWith(`.${domain}`) || domain.endsWith(`.${host}`) ? null : host;
+}
+
 async function queryWebSignals(
   domain: string,
   collector: EvidenceCollector,
   options: LookupOptions,
-): Promise<{ data: DomainLookupData["webSignals"]; evIds: string[] }> {
-  const baseUrl = `https://${domain}`;
-  const evIds: string[] = [];
-  const shortOpts: LookupOptions = {
-    ...options,
-    timeoutMs: Math.min(options.timeoutMs ?? 6_000, 6_000),
-  };
-
+  inDns: Promise<boolean>,
+): Promise<{
+  data: DomainLookupData["webSignals"];
+  redirectsTo: string | null;
+  warnings: string[];
+  evIds: string[];
+}> {
   collector.recordQuery("web-head");
-  const [homeRes, robotsRes, llmsRes, securityRes] = await Promise.allSettled([
-    fetchText(baseUrl, { ...shortOpts, maxBytes: 200_000 }),
-    fetchText(`${baseUrl}/robots.txt`, { ...shortOpts, maxBytes: 200_000 }),
-    fetchText(`${baseUrl}/llms.txt`, { ...shortOpts, maxBytes: 200_000 }),
-    fetchText(`${baseUrl}/.well-known/security.txt`, { ...shortOpts, maxBytes: 200_000 }),
-  ]);
+  let home: Awaited<ReturnType<typeof fetchHomePage>>;
+  try {
+    home = await fetchHomePage(domain, options, inDns);
+  } catch (error) {
+    collector.recordFailure("web-head", failureReason(error));
+    return { data: emptyDomainData(domain).webSignals, redirectsTo: null, warnings: [], evIds: [] };
+  }
+  collector.recordSuccess("web-head");
 
-  let reachable = false;
-  let finalUrl: string | null = null;
-  let status: number | null = null;
-  let title: string | null = null;
-  let description: string | null = null;
-  let canonicalUrl: string | null = null;
-
-  if (homeRes.status === "fulfilled") {
-    collector.recordSuccess("web-head");
-    reachable = homeRes.value.status > 0 && homeRes.value.status < 500;
-    finalUrl = homeRes.value.finalUrl;
-    status = homeRes.value.status;
-    if (homeRes.value.contentType.includes("html") || homeRes.value.text.includes("<title")) {
-      title = extractHtmlTitle(homeRes.value.text);
-      description = extractMetaContent(homeRes.value.text, "description") ?? extractMetaContent(homeRes.value.text, "og:description");
-      canonicalUrl = extractCanonicalLink(homeRes.value.text);
-    }
-    evIds.push(
-      collector.add(
-        receiptFromHttp(
-          "web-head",
-          homeRes.value,
-          "verified",
-          title ? `Title: "${title}"` : `HTTP ${homeRes.value.status}`,
-        ),
-      ),
-    );
-  } else {
-    collector.recordFailure("web-head", errorMessage(homeRes.reason));
+  const { page, missed } = home;
+  const landed = new URL(page.finalUrl);
+  const redirectsTo = otherSite(landed, domain);
+  const warnings: string[] = [];
+  if (missed) {
+    warnings.push(`https://${domain} could not be read (${missed}). The home page is from ${new URL(page.url).origin}.`);
+  }
+  let head = readPage(page.bytes, page.contentType, page.finalUrl);
+  if (!page.ok) {
+    // The title is the error page's, such as "Access Denied", and not the site's.
+    const shown = head.title ? ` ("${head.title}")` : "";
+    warnings.push(`The home page answered HTTP ${page.status}${shown}, so its title and description are unknown.`);
+    head = { title: null, description: null, canonicalUrl: null };
   }
 
-  const hasRobotsTxt = isTextFile(robotsRes);
-  const hasLlmsTxt = isTextFile(llmsRes);
-  const hasSecurityTxt = isTextFile(securityRes);
+  const origin = redirectsTo ? new URL(page.url).origin : landed.origin;
+  const timeoutMs = Math.min(options.timeoutMs ?? 4_000, 4_000);
+  const readFile = (path: string) => fetchText(`${origin}${path}`, { ...options, timeoutMs, maxBytes: 200_000 });
+  const [robotsRes, llmsRes, securityRes] = await Promise.allSettled([
+    readFile("/robots.txt"),
+    readFile("/llms.txt"),
+    readFile("/.well-known/security.txt"),
+  ]);
 
+  const evIds = [
+    collector.add(
+      receiptFromHttp("web-head", page, "verified", head.title ? `Title: "${head.title}"` : `HTTP ${page.status}`),
+    ),
+  ];
   if (isTextFile(llmsRes)) {
     evIds.push(collector.add(receiptFromHttp("well-known-llms", llmsRes.value, "official", "Publishes /llms.txt")));
   }
@@ -526,51 +670,18 @@ async function queryWebSignals(
 
   return {
     data: {
-      reachable,
-      finalUrl,
-      status,
-      title,
-      description,
-      canonicalUrl,
-      hasRobotsTxt,
-      hasLlmsTxt,
-      hasSecurityTxt,
+      reachable: page.status < 500,
+      finalUrl: page.finalUrl,
+      status: page.status,
+      ...head,
+      hasRobotsTxt: isTextFile(robotsRes),
+      hasLlmsTxt: isTextFile(llmsRes),
+      hasSecurityTxt: isTextFile(securityRes),
     },
+    redirectsTo,
+    warnings,
     evIds,
   };
-}
-
-function extractHtmlTitle(html: string): string | null {
-  const match = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html);
-  return match ? decodeHtmlEntities(match[1]!).replace(/\s+/g, " ").trim().slice(0, 180) || null : null;
-}
-
-function extractMetaContent(html: string, name: string): string | null {
-  const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const patterns = [
-    new RegExp(`<meta[^>]+(?:name|property)=["']${escaped}["'][^>]+content=["']([^"']+)["']`, "i"),
-    new RegExp(`<meta[^>]+content=["']([^"']+)["'][^>]+(?:name|property)=["']${escaped}["']`, "i"),
-  ];
-  for (const re of patterns) {
-    const m = re.exec(html);
-    if (m?.[1]) return decodeHtmlEntities(m[1]).replace(/\s+/g, " ").trim().slice(0, 260);
-  }
-  return null;
-}
-
-function extractCanonicalLink(html: string): string | null {
-  const m = /<link[^>]+rel=["']canonical["'][^>]+href=["']([^"']+)["']/i.exec(html);
-  return m?.[1]?.trim() ?? null;
-}
-
-function decodeHtmlEntities(str: string): string {
-  return str
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;/g, "'")
-    .replace(/&#x27;/g, "'");
 }
 
 function emptyDomainData(domain: string): DomainLookupData {
@@ -590,6 +701,7 @@ function emptyDomainData(domain: string): DomainLookupData {
       mailProviderHint: null,
     },
     certificates: null,
+    certificateHolder: null,
     webSignals: {
       reachable: false,
       finalUrl: null,

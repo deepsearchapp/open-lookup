@@ -71,7 +71,7 @@ export function createOpenLookupMcpServer(): McpServer {
     {
       title: "Lookup Username / Handle (Zero-Key Public APIs)",
       description:
-        "Check a public handle/username across keyless JSON APIs (GitHub, Hacker News, Bluesky, Reddit, npm, PyPI, Hugging Face, ORCID, Keybase). Treats every platform match as a distinct candidate and surfaces cross-link domain hints without falsely merging identities.",
+        "Check a public handle/username across keyless JSON APIs (GitHub, Hacker News, Bluesky, Reddit, npm, PyPI, Hugging Face, ORCID, Keybase). Treats every platform match as a distinct candidate. Shows which profiles link to each other or are proven with a Keybase signature, and warns when an owner names a different account, without falsely merging identities.",
       inputSchema: {
         handle: z.string().min(1).describe("Username or handle (with or without leading @)."),
         platforms: z
@@ -97,7 +97,7 @@ export function createOpenLookupMcpServer(): McpServer {
     {
       title: "Lookup Domain (RDAP + DNS + CT Logs + Web Signals)",
       description:
-        "Inspect a domain via RDAP registration records, DNS (A/AAAA/MX/NS/TXT/SPF/DMARC/CAA), crt.sh Certificate Transparency logs, robots.txt/llms.txt/security.txt, and page metadata. Returns sourced evidence receipts.",
+        "Inspect a domain via RDAP registration records, DNS (A/AAAA/MX/NS/TXT/SPF/DMARC/CAA), the organization in the website's certificate, crt.sh Certificate Transparency logs, robots.txt/llms.txt/security.txt, and page metadata. Returns sourced evidence receipts.",
       inputSchema: {
         domain: z.string().min(1).describe("Domain name or URL (e.g. stripe.com or https://deepsearch.app)."),
       },
@@ -151,9 +151,9 @@ export function createOpenLookupMcpServer(): McpServer {
     {
       title: "Lookup Phone Number (100% Local ITU/NANPA Metadata)",
       description:
-        "Parse, validate, and classify a phone number completely offline using libphonenumber-js/max (E.164, country, line type, toll-free/VoIP/premium flags, NANPA 555-01XX fictional range check). Makes zero network calls.",
+        "Parse, validate, and classify a phone number, or every number in a text, completely offline using libphonenumber-js/max (E.164, extension, country, line type, toll-free/VoIP/premium flags, numbers that regulators keep for fiction). Makes zero network calls.",
       inputSchema: {
-        phone: z.string().min(4).describe("Phone number in E.164 or national format."),
+        phone: z.string().min(1).describe("Phone number in E.164 or national format, or a text with several numbers."),
         defaultCountry: z.string().length(2).optional().describe("Optional ISO 3166-1 alpha-2 country code (e.g. US, GB, DE)."),
         deep: z.boolean().optional().describe("Optionally also run DeepSearch phone search if DEEPSEARCH_API_KEY is configured."),
         sandbox: z.boolean().optional().describe("When deep=true, use DeepSearch's unmetered public sandbox fixtures."),
@@ -172,7 +172,7 @@ export function createOpenLookupMcpServer(): McpServer {
     {
       title: "Lookup Address / Place (Place-Only Context)",
       description:
-        "Build a place & geography profile using OpenStreetMap Nominatim, US Census Geocoder, Open-Meteo Elevation, and nearby OSM Overpass features. Strictly place-only: never searches or returns resident names.",
+        "Build a place & geography profile using OpenStreetMap Nominatim, US Census Geocoder, elevation (USGS in the US, Open-Meteo elsewhere), and nearby OSM Overpass features. Strictly place-only: never searches or returns resident names.",
       inputSchema: {
         address: z.string().min(2).describe("Street address, city, or landmark."),
         includeNearby: z.boolean().optional().describe("Query nearby OSM amenities/transit (default true)."),
@@ -194,7 +194,7 @@ export function createOpenLookupMcpServer(): McpServer {
     {
       title: "Inspect Photo Provenance (Local EXIF/XMP/PNG/C2PA)",
       description:
-        "Inspect a local image file (never uploaded anywhere) or a public image URL for SHA-256 hash, format, dimensions, EXIF/IPTC/XMP/GPS metadata, PNG AI-generation text chunks, and C2PA Content Credentials JUMBF markers.",
+        "Inspect a local image file (never uploaded anywhere) or a public image URL for SHA-256 hash, format, dimensions, EXIF/IPTC/XMP/GPS metadata, AI-generation labels, and what its C2PA Content Credentials say (read, not verified).",
       inputSchema: {
         target: z.string().min(1).describe("Local file path or public http(s) image URL."),
         allowRemote: z.boolean().optional().describe("Allow fetching remote http(s) URLs (default true)."),

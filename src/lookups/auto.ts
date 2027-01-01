@@ -1,4 +1,4 @@
-import { detectLookupKind, type DetectionResult } from "../core/detect.js";
+import { detectLookupKind, isHandle, type DetectionResult } from "../core/detect.js";
 import type { LookupOptions, LookupResult } from "../types.js";
 import { lookupAddress } from "./address.js";
 import { lookupCompany } from "./company.js";
@@ -48,6 +48,20 @@ export async function lookupAuto(
       break;
     case "company":
       result = await lookupCompany(detection.normalized, options);
+      if (result.status === "not_found" && isHandle(detection.normalized)) {
+        const profiles = await lookupHandle(detection.normalized, options);
+        if (profiles.status === "ok") {
+          return {
+            detection: {
+              kind: "handle",
+              normalized: detection.normalized,
+              confidence: 0.6,
+              reason: "No company matched, but public profiles use this name.",
+            },
+            result: profiles,
+          };
+        }
+      }
       break;
   }
 
