@@ -559,6 +559,59 @@ describe("lookupVin under NHTSA's model names", () => {
     assert.ok(res.warnings.some((warning) => /away from buildings .*: recall 11V123000\./.test(warning)));
   });
 
+  it("warns about the cars on NHTSA's Takata list, which its recall data leaves out", async () => {
+    const look = (Make: string, Model: string, ModelYear: string) =>
+      lookupVin("1HGCG56402A000000", {
+        fetch: nhtsa({
+          decoded: { Make, Model, ModelYear },
+          listed: [Model.toUpperCase()],
+          recalls: { [`${Make} ${Model.toUpperCase()}`]: ["19V182000"] },
+        }),
+      });
+    const accord = await look("HONDA", "Accord", "2002");
+    assert.equal(accord.data.doNotDrive, true);
+    assert.match(accord.summary, /1 NHTSA recall\(s\), on NHTSA's "Do not drive" list for Takata air bags, 0 complaint/);
+    assert.match(accord.warnings[0] ?? "", /^NHTSA advises owners not to drive this model until the Takata air bag is repaired: https:\/\/www\.nhtsa\.gov\//);
+    assert.ok(accord.evidence.some(({ source, excerpt }) => source === "nhtsa-takata-list" && /2002 HONDA Accord/.test(excerpt ?? "")));
+    assert.match((await look("TOYOTA", "Corolla Matrix", "2004")).warnings[0] ?? "", /not to drive certain cars of this model until/);
+
+    for (const [make, model, year] of [["HONDA", "Accord", "2003"], ["TOYOTA", "Corolla", "2005"], ["NISSAN", "Armada", "2004"]] as const) {
+      const other = await look(make, model, year);
+      assert.equal(other.data.doNotDrive, false);
+      assert.deepEqual(other.warnings, []);
+    }
+  });
+
+  it("finds advice that a recall gives only in its text", async () => {
+    const recalls = [
+      { NHTSACampaignNumber: "24V000000", Remedy: "Dealers will update the software, free of charge." },
+      { NHTSACampaignNumber: "23V155000", Remedy: "Owners are advised not to drive their vehicles until the remedy is performed.  Dealers will replace the steering gear." },
+      { NHTSACampaignNumber: "12V486000", Consequence: "A fire could occur.  As a precaution, owners are advised to park outside until the recall repair has been performed." },
+      // None of these tells the owner not to drive: a mode, the boxes of a form, and owners of another model.
+      { NHTSACampaignNumber: "20V601000", Remedy: "Drivers are instructed to not drive in manual mode." },
+      { NHTSACampaignNumber: "26V143000", Consequence: "Safety Risk: Crash Consumer Advisories: Do Not Drive Park Outside" },
+      { NHTSACampaignNumber: "15V285000", Remedy: "2003-2004 Corolla and Corolla Matrix vehicles that are recalled under both 15V-043 and 15V-285 are under a Do Not Drive advisory.  Owners of these vehicles are advised not to drive their vehicles until the recall remedy has been completed." },
+    ];
+    const others = nhtsa({ decoded: { Make: "FORD", Model: "Bronco", ModelYear: "2022" }, listed: ["BRONCO"] });
+    const res = await lookupVin("1FMEE5DP0NLA00000", {
+      fetch: async (input, init) =>
+        String(input).includes("recallsByVehicle") ? jsonResp({ Count: recalls.length, results: recalls }) : others(input, init),
+    });
+    assert.deepEqual(
+      res.data.recalls.map(({ campaignNumber, doNotDrive, parkOutside }) => [campaignNumber, doNotDrive, parkOutside]),
+      [
+        ["23V155000", true, false],
+        ["12V486000", false, true],
+        ...["24V000000", "20V601000", "26V143000", "15V285000"].map((number) => [number, false, false]),
+      ],
+    );
+    assert.equal(res.data.doNotDrive, true);
+    const quotes = res.warnings.filter((warning) => warning.startsWith("Recall "));
+    assert.equal(quotes.length, 2);
+    assert.match(quotes[0] ?? "", /^Recall 23V155000 says: "Owners are advised not to drive their vehicles until the remedy is performed\." Check at/);
+    assert.ok(!res.warnings.some((warning) => /advises owners/.test(warning)));
+  });
+
   it("explains a complaint count that is lower than NHTSA's", async () => {
     const res = await lookupVin("1HGCM82633A000000", {
       fetch: nhtsa({

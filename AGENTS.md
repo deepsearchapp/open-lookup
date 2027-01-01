@@ -26,6 +26,7 @@
 - `src/core/mail-domains.ts` — Tells personal mailboxes, aliases and disposable addresses from an organization's own mail domain.
 - `src/core/schemas.ts` — Self-describing JSON Schema generator.
 - `src/core/nhtsa-models.ts` — Finds the model names NHTSA files a decoded vehicle's recalls and complaints under.
+- `src/core/recall-advice.ts` — Finds the advice not to drive a vehicle, or to park it outside, that NHTSA's recall data doesn't flag. Compare its list with NHTSA's page before a release, because the site refuses automated requests.
 - `src/lookups/*.ts` — Independent lookup modules (`company`, `handle`, `domain`, `email`, `vin`, `phone`, `address`, `photo`, `auto`).
 - `src/deepsearch/client.ts` — Optional escalation client for DeepSearch's public API (`DEEPSEARCH_API_KEY` or unmetered `--sandbox`).
 - `src/mcp/server.ts` — `@modelcontextprotocol/sdk` stdio MCP server (`McpServer` + `StdioServerTransport`).

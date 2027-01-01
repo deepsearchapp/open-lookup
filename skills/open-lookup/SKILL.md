@@ -40,7 +40,7 @@ open-lookup photo ./photo.jpg --json
 - `lookup_handle` — GitHub, Hacker News, Bluesky, Reddit, npm, PyPI, Hugging Face, ORCID, Keybase
 - `lookup_domain` — RDAP, DNS (A/AAAA/MX/NS/TXT/SPF/DMARC/CAA), crt.sh, robots/llms/security.txt
 - `lookup_email` — syntax, role/webmail/alias/disposable, misspelled providers, domain MX/SPF/DMARC, Gravatar SHA-256, keys.openpgp.org, GitHub account of a no-reply address
-- `lookup_vin` — local ISO 3779 check-digit + NHTSA vPIC + recalls + complaints. If a warning says that NHTSA advises not to drive the model or to park it outside, report that first
+- `lookup_vin` — local ISO 3779 check-digit + NHTSA vPIC + recalls + complaints. If a warning tells owners not to drive the vehicle or to park it outside, report that first
 - `lookup_phone` — 100% offline ITU/NANPA numbering-plan validation of one or more numbers (0 network calls)
 - `lookup_address` — OSM Nominatim, US Census Geocoder, elevation, nearby OSM (place-only)
 - `lookup_photo` — local EXIF/IPTC/XMP/GPS, AI labels, C2PA Content Credentials (never uploads local files)
