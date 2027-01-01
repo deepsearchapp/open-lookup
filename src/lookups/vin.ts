@@ -143,8 +143,11 @@ export interface VinLookupData {
   /** The model names NHTSA was asked about, as in "C300" for a decoded C-Class. */
   nhtsaModels: string[];
   recallsCount: number | null;
-  /** NHTSA advises not to drive at least certain cars of this model and year, in a recall or on its Takata list. */
-  doNotDrive: boolean;
+  /**
+   * NHTSA advises not to drive at least certain cars of this model and year, in a recall or on its Takata list.
+   * Null if it isn't on the list and not all of its recalls could be looked up.
+   */
+  doNotDrive: boolean | null;
   /** All of them: first the ones with urgent advice, then the newest. */
   recalls: Array<{
     model: string | null;
@@ -366,7 +369,7 @@ export async function lookupVin(
         vehicle: null,
         nhtsaModels: [],
         recallsCount: null,
-        doNotDrive: false,
+        doNotDrive: null,
         recalls: [],
         complaintsCount: null,
         complaintsSample: [],
@@ -426,15 +429,16 @@ export async function lookupVin(
     collector.recordFailure("nhtsa-vpic", errorMessage(err));
   }
 
-  const { make, model, modelYear } = vehicle ?? {};
+  const { make, modelYear } = vehicle ?? {};
+  // NHTSA files the recalls of an automatic BMW 525iA under 525i.
+  const model = vehicle?.model?.replace(/^(\d{3}i)A$/, "$1");
   const records =
     make && model && modelYear
-      ? await lookupSafetyRecords(validation.normalized, { make, model, modelYear }, decoded, collector, options)
+      ? await lookupSafetyRecords(validation.normalized, { make, model, modelYear }, { ...decoded, Model: model }, collector, options)
       : null;
   const recallsCount = records?.recalls.count ?? null;
   const complaintsCount = records?.complaints.count ?? null;
   const nhtsaModels = records?.models.map((name) => name.model) ?? [];
-  const listed = make && model && modelYear ? takataAdvice(make, model, modelYear) : null;
   const advised = (records?.recalls.items ?? [])
     .map((item) => {
       const text = adviceInText([item.Summary, item.Consequence, item.Remedy, item.Notes]);
@@ -461,6 +465,9 @@ export async function lookupVin(
     );
   const recalls = advised.map(({ recall }) => recall);
   const doNotDrive = recalls.filter((recall) => recall.doNotDrive).length;
+  // Most recalls of the cars on the list say so themselves.
+  const said = recalls.some((recall) => recall.doNotDrive && /air bag/i.test(recall.component ?? ""));
+  const listed = make && model && modelYear && !said ? takataAdvice(make, model, modelYear) : null;
   const parkOutside = recalls.filter((recall) => recall.parkOutside).length;
   const advice = [
     listed ? `on NHTSA's "Do not drive" list for Takata air bags` : null,
@@ -472,7 +479,7 @@ export async function lookupVin(
     advised.flatMap(({ recall, quote }) => (recall[kind] && !quote ? [recall.campaignNumber] : [])).join(", ");
   if (listed) {
     warnings.push(
-      `NHTSA advises owners not to drive ${listed === "all" ? "this model" : "certain cars of this model"} until the Takata air bag is repaired: ${TAKATA_LIST_URL}. Its recall data leaves that out. ${check}`,
+      `NHTSA advises owners not to drive ${listed === "all" ? "this model" : "certain cars of this model"} until the Takata air bag is repaired: ${TAKATA_LIST_URL}. ${check}`,
     );
   }
   if (flagged("doNotDrive")) {
@@ -484,6 +491,12 @@ export async function lookupVin(
     );
   }
   warnings.push(...advised.flatMap(({ recall, quote }) => (quote ? [`Recall ${recall.campaignNumber} says: "${quote}" ${check}`] : [])));
+  if (vehicle && !records) {
+    const missing = [make ? null : "make", model ? null : "model", modelYear ? null : "model year"].filter(Boolean).join(" and ");
+    warnings.push(
+      `NHTSA's VIN decoder does not give the ${missing} of this vehicle, so recalls and complaints were not looked up. To see its open recalls, enter the VIN at https://www.nhtsa.gov/recalls.`,
+    );
+  }
   if (records) {
     warnings.push(...records.warnings);
     unknowns.push(
@@ -566,7 +579,7 @@ export async function lookupVin(
       vehicle,
       nhtsaModels,
       recallsCount,
-      doNotDrive: listed !== null || doNotDrive > 0,
+      doNotDrive: listed !== null || doNotDrive > 0 || (recallsCount === null ? null : false),
       recalls,
       complaintsCount,
       complaintsSample: (records?.complaints.items ?? []).slice(0, 5).map((item) => ({
