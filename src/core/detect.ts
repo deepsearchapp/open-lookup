@@ -1,6 +1,8 @@
 import { existsSync } from "node:fs";
+import { isIP } from "node:net";
 import type { LookupKind } from "../types.js";
 import { isDomainName, normalizeDomain } from "./domain-name.js";
+import { isCoordinates, isStreetAddress } from "./street-address.js";
 
 export interface DetectionResult {
   kind: LookupKind;
@@ -12,13 +14,14 @@ export interface DetectionResult {
 const VIN_REGEX = /^[A-HJ-NPR-Z0-9]{17}$/i;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const IMAGE_EXT_REGEX = /\.(?:jpe?g|png|webp|tiff?|heic|heif|avif|gif)$/i;
-const HANDLE_REGEX = /^@[a-z0-9][a-z0-9._-]{0,38}$/i;
-const PHONE_CHARS_REGEX = /^\+?[\d\s().-]{7,20}$/;
-const STREET_HINT_REGEX =
-  /\b(?:\d{1,6}\s+\S+.*?\b(?:st|street|ave|avenue|blvd|boulevard|rd|road|dr|drive|ln|lane|way|ct|court|pl|place|pkwy|parkway|cir|circle|ter|terrace|hwy|highway|suite|ste)\b)/i;
+const HANDLE_REGEX = /^@?[a-z0-9][a-z0-9._-]{0,38}$/i;
+const PHONE_CHARS_REGEX = /^\+?[\d\s().‐-―/-]{7,24}?(?:\s*(?:ext\.?|x|#)\s*\d{1,6})?$/i;
 
 export function detectLookupKind(rawInput: string): DetectionResult {
-  const trimmed = rawInput.trim();
+  const trimmed = rawInput
+    .trim()
+    .replace(/^mailto:([^?]*).*$/i, "$1")
+    .replace(/^tel:([^;]*).*$/i, "$1");
 
   // 1. Local image file path
   if ((IMAGE_EXT_REGEX.test(trimmed) && !/^https?:\/\//i.test(trimmed)) || looksLikeLocalPath(trimmed)) {
@@ -66,7 +69,7 @@ export function detectLookupKind(rawInput: string): DetectionResult {
   }
 
   // 4. Explicit @handle
-  if (HANDLE_REGEX.test(trimmed)) {
+  if (trimmed.startsWith("@") && isHandle(trimmed)) {
     return {
       kind: "handle",
       normalized: trimmed.slice(1),
@@ -92,9 +95,29 @@ export function detectLookupKind(rawInput: string): DetectionResult {
     };
   }
 
-  // 6. Phone number (must have 7-15 digits and no letters)
-  const digitCount = (trimmed.match(/\d/g) ?? []).length;
-  if (PHONE_CHARS_REGEX.test(trimmed) && digitCount >= 7 && digitCount <= 15 && !/[a-z]/i.test(trimmed)) {
+  // 6. Coordinates, which Nominatim resolves to a place
+  if (isCoordinates(trimmed)) {
+    return {
+      kind: "address",
+      normalized: trimmed,
+      confidence: 0.95,
+      reason: "Input is a latitude and longitude.",
+    };
+  }
+
+  // 7. IP address, reported as an invalid domain because no lookup covers IP addresses
+  if (isIP(trimmed)) {
+    return {
+      kind: "domain",
+      normalized: trimmed,
+      confidence: 0.95,
+      reason: "Input is an IP address, and open-lookup only looks up domain names.",
+    };
+  }
+
+  // 8. Phone number (must have 7-15 digits before any extension)
+  const digitCount = (trimmed.replace(/(?:ext\.?|x|#)\s*\d+$/i, "").match(/\d/g) ?? []).length;
+  if (PHONE_CHARS_REGEX.test(trimmed) && digitCount >= 7 && digitCount <= 15) {
     return {
       kind: "phone",
       normalized: trimmed,
@@ -103,7 +126,7 @@ export function detectLookupKind(rawInput: string): DetectionResult {
     };
   }
 
-  // 7. Bare domain name
+  // 9. Bare domain name
   const domain = normalizeDomain(trimmed);
   if (!trimmed.includes(" ") && isDomainName(domain)) {
     return {
@@ -114,18 +137,18 @@ export function detectLookupKind(rawInput: string): DetectionResult {
     };
   }
 
-  // 8. Street address heuristic
-  if (STREET_HINT_REGEX.test(trimmed)) {
+  // 10. Street address
+  if (isStreetAddress(trimmed)) {
     return {
       kind: "address",
       normalized: trimmed,
       confidence: 0.85,
-      reason: "Input matches a street number and thoroughfare pattern.",
+      reason: "Input matches a street, house number or postcode pattern.",
     };
   }
 
-  // 9. Single token without spaces with handle chars -> handle vs company
-  if (!trimmed.includes(" ") && /^[a-z0-9][a-z0-9._-]{1,38}$/i.test(trimmed) && /[._-\d]/.test(trimmed)) {
+  // 11. Lowercase token with username punctuation or digits. A capital, as in T-Mobile or 3M, suggests a company.
+  if (isHandle(trimmed) && /[._-\d]/.test(trimmed) && !/[A-Z]/.test(trimmed)) {
     return {
       kind: "handle",
       normalized: trimmed,
@@ -134,13 +157,17 @@ export function detectLookupKind(rawInput: string): DetectionResult {
     };
   }
 
-  // 10. Default to company lookup
+  // 12. Default to company lookup
   return {
     kind: "company",
     normalized: trimmed,
     confidence: 0.65,
     reason: "Defaulting multi-word or organization name to company registry lookup.",
   };
+}
+
+export function isHandle(input: string): boolean {
+  return HANDLE_REGEX.test(input);
 }
 
 function looksLikeLocalPath(input: string): boolean {

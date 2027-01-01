@@ -407,6 +407,146 @@ describe("lookupAddress", () => {
   });
 });
 
+interface NhtsaRecords {
+  decoded: Record<string, string>;
+  listed: string[];
+  recalls?: Record<string, string[]>;
+  /** Complaints by name, as [number, start of the VIN, model NHTSA filed it under]. */
+  complaints?: Record<string, Array<[number, string, string]>>;
+  unanswered?: string;
+}
+
+/** Answers like NHTSA: 10 names unless asked for more, and HTTP 400 with an empty list for "nothing found". */
+function nhtsa({ decoded, listed, recalls = {}, complaints = {}, unanswered }: NhtsaRecords): typeof fetch {
+  return async (input) => {
+    const { host, pathname, searchParams } = new URL(String(input));
+    if (host === "vpic.nhtsa.dot.gov") return jsonResp({ Results: [decoded] });
+    const make = searchParams.get("make") ?? "";
+    const model = searchParams.get("model")?.toUpperCase() ?? "";
+    const name = `${make} ${model}`;
+    if (name === unanswered) return jsonResp({ message: "Service Unavailable" }, 503);
+    const results = pathname.startsWith("/products/")
+      ? listed.slice(0, Number(searchParams.get("max") ?? 10)).map((listedModel) => ({ model: listedModel }))
+      : pathname.startsWith("/recalls/")
+        ? (recalls[name] ?? []).map((NHTSACampaignNumber) => ({ NHTSACampaignNumber, Make: make, Model: model }))
+        : (complaints[name] ?? []).map(([odiNumber, vin, productModel]) => ({
+            odiNumber,
+            vin,
+            products: [{ type: "Vehicle", productMake: make, productModel }],
+          }));
+    return jsonResp({ Count: results.length, count: results.length, results }, results.length > 0 ? 200 : 400);
+  };
+}
+
+describe("lookupVin under NHTSA's model names", () => {
+  const f150 = { Make: "FORD", Model: "F-150", ModelYear: "2018", BodyCabType: "Crew/Super Crew/Crew Max" };
+  const fordNames = ["ECOSPORT", "EDGE", "ESCAPE", "EXPLORER", "FIESTA", "FLEX", "FOCUS", "FUSION", "GT", "MUSTANG", "F-150", "F-150 SUPER CREW", "F-150 SUPERCAB"];
+
+  it("learns the name from complaints about vehicles whose VIN starts the same", async () => {
+    const res = await lookupVin("WDDHF8JB1GB000000", {
+      fetch: nhtsa({
+        decoded: { Make: "MERCEDES-BENZ", Model: "E-Class", ModelYear: "2016", Trim: "4MATIC" },
+        listed: ["C-CLASS", "E-CLASS"],
+        complaints: { "MERCEDES-BENZ E-CLASS": [[1, "WDDHF8JB5GB", "E350"], [2, "WDDHF6FB2GB", "E400"]] },
+        recalls: {
+          "MERCEDES-BENZ E350": ["19V010000", "19V787000"],
+          "MERCEDES BENZ E350": ["21V539000", "19V787000"],
+          "MERCEDES-BENZ E400": ["17V627000"],
+        },
+      }),
+    });
+    assert.equal(res.data.recallsCount, 3);
+    assert.deepEqual(res.data.recalls.map(({ campaignNumber }) => campaignNumber), ["19V010000", "19V787000", "21V539000"]);
+    assert.equal(res.data.recalls[0]?.model, "E350");
+    assert.equal(res.data.complaintsCount, 1);
+    assert.deepEqual(res.data.nhtsaModels, ["E350", "E-CLASS"]);
+    assert.ok(res.unknowns.some((unknown) => /come from: E350, E-CLASS\. .*nhtsa\.gov\/recalls/.test(unknown)));
+    assert.deepEqual(res.meta.sourcesFailed, []);
+  });
+
+  it("counts a complaint once, under all names of the vehicle", async () => {
+    const res = await lookupVin("1FTEW1E53JF000000", {
+      fetch: nhtsa({
+        decoded: f150,
+        listed: fordNames,
+        complaints: {
+          "FORD F-150": [[1, "1FTEW1E5XJF", "F-150"], [2, "1FTFW1ED7JF", "F-150"]],
+          "FORD F-150 SUPER CREW": [[2, "1FTFW1ED7JF", "F-150"], [3, "1FTEW1E57JF", "F-150"], [4, "1FTEX1C50JF", "F-150"]],
+          "FORD F-150 SUPERCAB": [[3, "1FTEW1E57JF", "F-150"], [4, "1FTEX1C50JF", "F-150"]],
+        },
+      }),
+    });
+    assert.equal(res.data.complaintsCount, 4);
+    assert.match(res.summary, /0 NHTSA recall\(s\), 4 complaint\(s\)\.$/);
+  });
+
+  it("finds Dodge Rams that NHTSA files under Ram", async () => {
+    const res = await lookupVin("1C6RD6FT6CS000000", {
+      fetch: nhtsa({
+        decoded: { Make: "DODGE", Model: "Ram", ModelYear: "2012", Series: "1500" },
+        listed: ["CHARGER", "RAM 3500"],
+        complaints: { "RAM 1500": [[1, "1C6RD7LT4CS", "1500"]] },
+        recalls: { "RAM 1500": ["17V821000"] },
+      }),
+    });
+    assert.equal(res.data.recallsCount, 1);
+    assert.equal(res.data.complaintsCount, 1);
+  });
+
+  it("says 0 when NHTSA has nothing, and gives no number for a vehicle NHTSA does not list", async () => {
+    const none = await lookupVin("KNAGU4LE3L5000000", {
+      fetch: nhtsa({
+        decoded: { Make: "KIA", Model: "Optima", ModelYear: "2020" },
+        listed: ["OPTIMA"],
+        complaints: { "KIA OPTIMA": [[1, "KNAGT4L31L5", "OPTIMA"]] },
+      }),
+    });
+    assert.equal(none.data.recallsCount, 0);
+    assert.deepEqual(none.meta.sourcesFailed, []);
+    assert.deepEqual(none.warnings.filter((warning) => /which name NHTSA files/.test(warning)), []);
+
+    const unlisted = await lookupVin("SADFJ2FN0J1000000", {
+      fetch: nhtsa({
+        decoded: { Make: "JAGUAR", Model: "E-PACE", ModelYear: "2018" },
+        listed: ["XE", "F-PACE"],
+        recalls: { "JAGUAR E-PACE": ["18V601000"] },
+      }),
+    });
+    assert.equal(unlisted.data.recallsCount, 1);
+    assert.equal(unlisted.data.complaintsCount, null);
+    assert.match(unlisted.warnings.join("\n"), /could not tell which name NHTSA files the 2018 JAGUAR E-PACE under/);
+  });
+
+  it("gives no total when NHTSA leaves one of the names unanswered", async () => {
+    const res = await lookupVin("1FTEW1E53JF000000", {
+      fetch: nhtsa({
+        decoded: f150,
+        listed: fordNames,
+        complaints: { "FORD F-150": [[1, "1FTEW1E5XJF", "F-150"]] },
+        unanswered: "FORD F-150 SUPER CREW",
+      }),
+    });
+    assert.equal(res.data.complaintsCount, null);
+    assert.equal(res.data.complaintsSample.length, 1);
+    assert.ok(res.meta.sourcesFailed.some(({ source, error }) => source === "nhtsa-complaints" && error === "HTTP 503"));
+  });
+
+  it("reads the long complaint lists of common cars", async () => {
+    const complaints = Array.from({ length: 3805 }, (_, index) => ({
+      odiNumber: index + 1,
+      vin: "1FAHP3K26CL",
+      summary: "The transmission shudders when pulling away from a stop. ".repeat(15),
+      products: [{ type: "Vehicle", productMake: "FORD", productModel: "FOCUS" }],
+    }));
+    const others = nhtsa({ decoded: { Make: "FORD", Model: "Focus", ModelYear: "2012" }, listed: ["FOCUS"] });
+    const res = await lookupVin("1FAHP3K26CL000000", {
+      fetch: async (input, init) =>
+        String(input).includes("complaintsByVehicle") ? jsonResp({ count: 3805, results: complaints }) : others(input, init),
+    });
+    assert.equal(res.data.complaintsCount, 3805);
+  });
+});
+
 describe("escalateToDeepSearch", () => {
   it("uses public sandbox key and sandbox header when sandbox=true", async () => {
     let seenAuth = "";

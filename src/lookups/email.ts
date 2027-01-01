@@ -1,5 +1,7 @@
+import { readEmailAddresses } from "../core/email-address.js";
 import { buildEscalationHint, EvidenceCollector, capEvidence } from "../core/evidence.js";
 import { errorMessage, fetchJson, fetchText, nowIso, receiptFromHttp, sha256Hex } from "../core/http.js";
+import { knownMailDomain, knownMailServer, misspelledMailDomain, parentIn, type MailDomainUse } from "../core/mail-domains.js";
 import {
   SCHEMA_VERSION,
   type CandidateIdentity,
@@ -8,23 +10,49 @@ import {
 } from "../types.js";
 import { queryDns } from "./domain.js";
 
-const ROLE_LOCAL_PARTS = new Set([
-  "admin", "administrator", "billing", "contact", "dev", "founders", "hello", "help",
-  "hr", "info", "jobs", "legal", "mail", "marketing", "media", "news", "noreply",
-  "no-reply", "office", "ops", "press", "privacy", "sales", "security", "support", "team",
-]);
+/** Names of shared inboxes in several languages, taken from the addresses of real businesses. */
+const ROLE_LOCAL_PARTS = new Set(`
+  admin administrator billing contact dev founders hello help hr info jobs legal mail marketing media news noreply
+  no-reply office ops press privacy sales security support team
+  abuse accounts bar bistro book booking bookings cafe careers catering clinic contactus customercare customerservice
+  donotreply email enquiries enquiry events feedback frontdesk gallery helpdesk hey hi hotel inbox information
+  inquiries inquiry library manager museum online order orders pizza postmaster pr reception reservation reservations
+  restaurant sale school secretary service shop stay store studio tickets web webmaster webshop welcome
+  ahoi anfrage anmeldung apotheke beratung bestellung bibliothek buecherei buero empfang galerie gemeinde
+  geschaeftsstelle hallo kanzlei kontakt kundendienst kundenservice moin ordination post poststelle praxis redaktion
+  reservierung rezeption salon sekretariat servus termin verein verkauf vertrieb verwaltung vorstand werkstatt
+  willkommen
+  accueil administration agence atelier bibliotheque bienvenue billetterie bonjour boutique client commercial
+  communication courrier direction infos librairie mairie mediatheque resa sav secretariat serviceclient
+  amministrazione biblioteca ciao commerciale direzione libreria museo posta prenotazioni protocollo segreteria
+  servizioclienti
+  administracion atencionalcliente atendimento clientes clinica colegio comercial contacto contato correo direccion
+  escuela faleconosco geral hola informacion pedidos recepcion reservas restaurante secretaria tienda vendas ventas
+  administratie balie bestuur bibliotheek directie klantenservice reserveringen secretariaat verkoop
+  boka bokning butik butiken hej kundservice kundtjanst restaurang
+  biblioteka biuro bok fundacja gabinet kancelaria muzeum parafia poczta przedszkole przychodnia recepcja redakcja
+  rejestracja restauracja rezerwacja rezerwacje serwis sklep szkola zamowienia
+  eshop kancelar lekarna obchod objednavky ordinace podatelna prodejna recepce restaurace rezervace servis skola
+  foglalas iroda kapcsolat recepcio rendeles titkarsag ugyfelszolgalat vevoszolgalat
+  bilgi destek iletisim rezervasyon satis zakaz
+`.trim().split(/\s+/));
 
-const FREE_WEBMAIL_DOMAINS = new Set([
-  "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "msn.com",
-  "yahoo.com", "icloud.com", "me.com", "mac.com", "proton.me", "protonmail.com",
-  "fastmail.com", "hey.com", "aol.com", "gmx.com", "yandex.com", "zohomail.com",
-]);
+/** These also show a shared inbox as a part of the name, for example in "info.berlin". */
+const ROLE_PARTS = new Set(["admin", "booking", "contact", "info", "kontakt", "office", "praxis", "reservation", "reservations", "service", "support"]);
 
-const DISPOSABLE_DOMAINS = new Set([
-  "mailinator.com", "guerrillamail.com", "10minutemail.com", "tempmail.com", "temp-mail.org",
-  "yopmail.com", "trashmail.com", "sharklasers.com", "getnada.com", "throwawaymail.com",
-  "dispostable.com", "maildrop.cc", "fakeinbox.com",
-]);
+/** A public list with new domains almost every day. PyPI uses it to refuse sign-ups. */
+const DISPOSABLE_LIST =
+  "https://raw.githubusercontent.com/disposable-email-domains/disposable-email-domains/main/disposable_email_blocklist.conf";
+const DISPOSABLE_LIST_SOURCE = "disposable-email-domains";
+
+const PLATFORM_NAMES = { github: "GitHub", gitlab: "GitLab" } as const;
+
+const USE_SIGNALS: Record<MailDomainUse["kind"], string> = {
+  mailbox: "Personal mailbox",
+  alias: "Alias that hides the real address",
+  disposable: "Disposable address",
+  misspelled: "Misspelled domain",
+};
 
 export interface EmailLookupData {
   email: string;
@@ -33,10 +61,26 @@ export interface EmailLookupData {
   domain: string | null;
   classification: {
     isRoleAddress: boolean;
+    /** A personal mailbox from a webmail service or an internet provider. */
     isFreeWebmail: boolean;
     isDisposable: boolean;
+    /** The address stands for a real one that it hides, for example "...@privaterelay.appleid.com". */
+    isAlias: boolean;
     isCorporateCandidate: boolean;
+    /** What gave away a mailbox, an alias, a disposable address or a misspelled domain. */
+    reason: string | null;
   };
+  /** The account that a no-reply address of GitHub or GitLab belongs to. */
+  account: {
+    platform: "github" | "gitlab";
+    /** The name that GitHub gives for the ID, otherwise the name in the address. */
+    username: string;
+    id: number | null;
+    displayName: string | null;
+    url: string;
+    /** Null if this was not checked. */
+    exists: boolean | null;
+  } | null;
   domainMail: {
     hasMx: boolean;
     mxHosts: string[];
@@ -74,16 +118,22 @@ export async function lookupEmail(
 ): Promise<LookupResult<EmailLookupData>> {
   const startedAt = Date.now();
   const collector = new EvidenceCollector();
-  const normalized = rawEmail.trim().toLowerCase();
+  const addresses = readEmailAddresses(rawEmail);
+  const address = addresses.length === 1 ? addresses[0] : undefined;
+  const normalized = address?.address ?? rawEmail.trim().toLowerCase();
   const warnings: string[] = [];
   const unknowns: string[] = [
     "MX records prove the domain accepts mail, not that this specific mailbox exists or is actively monitored.",
     "Public keyless checks never query breach databases or private inbox providers.",
   ];
 
-  const match = /^([^\s@]+)@([^\s@]+\.[^\s@]{2,})$/.exec(normalized);
-  if (!match) {
-    warnings.push(`"${rawEmail}" is not a syntactically valid email address.`);
+  if (!address) {
+    const several = addresses.length > 1 && `Found ${addresses.length} email addresses. Look up one at a time.`;
+    warnings.push(
+      several
+        ? `Addresses in the text: ${addresses.slice(0, 10).map((a) => a.address).join(", ")}`
+        : `"${rawEmail}" is not a syntactically valid email address.`,
+    );
     return {
       schemaVersion: SCHEMA_VERSION,
       kind: "email",
@@ -92,7 +142,7 @@ export async function lookupEmail(
       retrievedAt: nowIso(),
       mode: "free-public",
       status: "error",
-      summary: `Invalid email syntax "${rawEmail}".`,
+      summary: several || `Invalid email syntax "${rawEmail}".`,
       candidates: [],
       data: {
         email: normalized,
@@ -103,8 +153,11 @@ export async function lookupEmail(
           isRoleAddress: false,
           isFreeWebmail: false,
           isDisposable: false,
+          isAlias: false,
           isCorporateCandidate: false,
+          reason: null,
         },
+        account: null,
         domainMail: { hasMx: false, mxHosts: [], mailProviderHint: null, spf: null, dmarc: null },
         gravatar: null,
         openPgp: { keyFound: false, keyUrl: null },
@@ -116,25 +169,22 @@ export async function lookupEmail(
     };
   }
 
-  const localPart = match[1]!;
-  const domain = match[2]!;
+  const { localPart, domain } = address;
   const emailSha256 = sha256Hex(normalized);
-  const isRoleAddress = ROLE_LOCAL_PARTS.has(localPart.split("+")[0]!);
-  const isFreeWebmail = FREE_WEBMAIL_DOMAINS.has(domain);
-  const isDisposable = DISPOSABLE_DOMAINS.has(domain);
-  const isCorporateCandidate = !isFreeWebmail && !isDisposable;
+  const mailbox = localPart.split("+")[0]!;
+  const isRoleAddress = ROLE_LOCAL_PARTS.has(mailbox) || mailbox.split(/[._-]/).some((part) => ROLE_PARTS.has(part));
+  const known = knownMailDomain(domain);
 
-  if (isDisposable) {
-    warnings.push(`Domain "${domain}" is a known disposable email service.`);
-  }
   if (isRoleAddress) {
-    warnings.push(`Local part "${localPart}" is a shared/role address rather than a personal inbox.`);
+    warnings.push(`"${mailbox}" is usually a shared inbox. On a person's own domain it can also be their personal address.`);
   }
 
   const evidenceIds: string[] = [];
 
-  const [dnsRes, gravatarJsonRes, gravatarAvatarRes, pgpRes] = await Promise.all([
+  const [dnsRes, listed, { account, evId: accountEvId }, gravatarJsonRes, gravatarAvatarRes, pgpRes] = await Promise.all([
     queryDns(domain, collector, options),
+    known ? null : queryDisposableList(domain, collector, options),
+    queryNoReplyAccount(normalized, collector, options),
     (async () => {
       const url = `https://gravatar.com/${emailSha256}.json`;
       collector.recordQuery("gravatar-profile");
@@ -189,7 +239,7 @@ export async function lookupEmail(
     })(),
   ]);
 
-  if (dnsRes.evId) evidenceIds.push(dnsRes.evId);
+  evidenceIds.push(...[dnsRes.evId, listed?.evId, accountEvId].filter((id) => typeof id === "string"));
 
   const entry = gravatarJsonRes?.data?.entry?.[0];
   let gravatarEvId: string | null = null;
@@ -222,13 +272,31 @@ export async function lookupEmail(
   const hasMx = mxHosts.length > 0;
   const { nullMx } = dnsRes.data;
   const mxUnknown = dnsRes.unanswered.includes("MX");
+  const noDns = !dnsRes.evId && dnsRes.unanswered.length === 0;
   if (nullMx) {
     warnings.push(`Domain "${domain}" publishes a null MX record, which says that it accepts no email.`);
   } else if (mxUnknown) {
     warnings.push(`DNS gave no answer for the MX records of "${domain}", so it is unknown whether it accepts email.`);
+  } else if (noDns) {
+    warnings.push(`Domain "${domain}" has no DNS records, so it can't receive email.`);
   } else if (!hasMx) {
     warnings.push(`Domain "${domain}" has no MX records and may not accept incoming email.`);
   }
+
+  const use = known ?? knownMailServer(mxHosts) ?? (mxUnknown ? null : misspelledMailDomain(domain)) ?? listed?.use ?? null;
+  if (use && use.kind !== "mailbox") warnings.push(use.reason);
+  const listFailure = collector.failures([DISPOSABLE_LIST_SOURCE])[0];
+  if (listFailure && !use) {
+    warnings.push(`The list of disposable domains could not be read (${listFailure.error}), so "${domain}" may be one that is missed here.`);
+  }
+  if (account?.exists === false) {
+    const missing = account.id === null ? `named "${account.username}"` : `with the ID ${account.id}`;
+    warnings.push(`GitHub shows no account ${missing}. It was deleted${account.id === null ? ", renamed" : ""} or hidden.`);
+  } else if (account?.id === null) {
+    unknowns.push(`This address has no account ID. The name "${account.username}" may belong to someone else by now.`);
+  }
+  const confirmedName = account && account.id !== null ? account.displayName : null;
+  const accountText = account && `${PLATFORM_NAMES[account.platform]} account ${account.username}${confirmedName ? ` (${confirmedName})` : ""}`;
   const missing = (sources: string[]) => (collector.failures(sources).length > 0 ? "not checked" : "none");
 
   const gravatarAccounts = (entry?.accounts ?? [])
@@ -239,19 +307,22 @@ export async function lookupEmail(
     hasMx
       ? `Domain accepts mail (${dnsRes.data.mailProviderHint ?? mxHosts[0]})`
       : nullMx ? "Domain accepts no mail (null MX)" : mxUnknown ? "MX records not checked" : "No MX records on domain",
-    isDisposable ? "Disposable domain" : isFreeWebmail ? "Free webmail domain" : "Custom/corporate domain",
   ];
+  if (use) signals.push(USE_SIGNALS[use.kind]);
+  else if (!noDns) signals.push("Custom/corporate domain");
+  if (accountText) signals.push(accountText);
   if (isRoleAddress) signals.push("Role/shared address");
   if (entry) signals.push(`Public Gravatar profile: ${entry.displayName ?? entry.profileUrl}`);
   else if (gravatarAvatarRes) signals.push("Public Gravatar avatar registered");
   if (pgpRes) signals.push("Verified key on keys.openpgp.org");
 
+  const displayName = entry?.displayName ?? confirmedName;
   const candidates: CandidateIdentity[] = [
     {
       id: `email:${normalized}`,
-      label: entry?.displayName ? `${entry.displayName} <${normalized}>` : normalized,
+      label: displayName ? `${displayName} <${normalized}>` : normalized,
       kind: "email",
-      confidence: hasMx ? (entry || pgpRes ? 0.9 : 0.72) : 0.35,
+      confidence: (account?.exists && account.id !== null) || (hasMx && (entry || pgpRes)) ? 0.9 : hasMx || account?.exists ? 0.72 : 0.35,
       summary: signals.join(" · "),
       identifiers: {
         email: normalized,
@@ -260,12 +331,13 @@ export async function lookupEmail(
         mailProvider: dnsRes.data.mailProviderHint,
         gravatarFound: Boolean(entry || gravatarAvatarRes),
         openPgpFound: Boolean(pgpRes),
-        isDisposable,
+        isDisposable: use?.kind === "disposable",
         isRoleAddress,
+        ...(account && { [account.platform]: account.username }),
       },
       signals,
       evidenceIds,
-      url: entry?.profileUrl ?? (pgpRes ? `https://keys.openpgp.org/vks/v1/by-email/${encodeURIComponent(normalized)}` : undefined),
+      url: entry?.profileUrl ?? account?.url ?? (pgpRes ? `https://keys.openpgp.org/vks/v1/by-email/${encodeURIComponent(normalized)}` : undefined),
     },
   ];
 
@@ -276,8 +348,8 @@ export async function lookupEmail(
     normalizedQuery: normalized,
     retrievedAt: nowIso(),
     mode: "free-public",
-    status: hasMx || entry || pgpRes ? "ok" : "partial",
-    summary: `${normalized}: ${hasMx ? `MX active (${dnsRes.data.mailProviderHint ?? mxHosts[0]})` : nullMx ? "domain accepts no mail (null MX)" : mxUnknown ? "MX not checked" : "no MX"}, Gravatar ${entry ? `profile "${entry.displayName ?? "found"}"` : gravatarAvatarRes ? "avatar found" : missing(["gravatar-profile", "gravatar-avatar"])}, OpenPGP ${pgpRes ? "key found" : missing(["openpgp-keyserver"])}.`,
+    status: hasMx || entry || pgpRes || account?.exists ? "ok" : "partial",
+    summary: `${normalized}: ${use ? `${USE_SIGNALS[use.kind].toLowerCase()}, ` : ""}${accountText ? `${accountText}, ` : ""}${hasMx ? `MX active (${dnsRes.data.mailProviderHint ?? mxHosts[0]})` : nullMx ? "domain accepts no mail (null MX)" : mxUnknown ? "MX not checked" : "no MX"}, Gravatar ${entry ? `profile "${entry.displayName ?? "found"}"` : gravatarAvatarRes ? "avatar found" : missing(["gravatar-profile", "gravatar-avatar"])}, OpenPGP ${pgpRes ? "key found" : missing(["openpgp-keyserver"])}.`,
     candidates,
     data: {
       email: normalized,
@@ -286,10 +358,13 @@ export async function lookupEmail(
       domain,
       classification: {
         isRoleAddress,
-        isFreeWebmail,
-        isDisposable,
-        isCorporateCandidate,
+        isFreeWebmail: use?.kind === "mailbox",
+        isDisposable: use?.kind === "disposable",
+        isAlias: use?.kind === "alias",
+        isCorporateCandidate: !use && !noDns,
+        reason: use?.reason ?? null,
       },
+      account,
       domainMail: {
         hasMx,
         mxHosts,
@@ -320,4 +395,72 @@ export async function lookupEmail(
     }),
     meta: collector.meta(startedAt),
   }, options.maxEvidence);
+}
+
+/** Looks for the domain on the public list. The whole list is fetched, so the request does not reveal the domain. */
+async function queryDisposableList(
+  domain: string,
+  collector: EvidenceCollector,
+  options: LookupOptions,
+): Promise<{ use: MailDomainUse; evId: string } | null> {
+  collector.recordQuery(DISPOSABLE_LIST_SOURCE);
+  try {
+    const res = await fetchText(DISPOSABLE_LIST, { ...options, timeoutMs: Math.min(options.timeoutMs ?? 3_500, 3_500) });
+    const listed = new Set(res.text.split(/\s+/));
+    if (!res.ok || !listed.has("mailinator.com")) {
+      collector.recordFailure(DISPOSABLE_LIST_SOURCE, res.ok ? "unexpected answer" : `HTTP ${res.status}`);
+      return null;
+    }
+    collector.recordSuccess(DISPOSABLE_LIST_SOURCE);
+    const name = parentIn(domain, listed);
+    if (!name) return null;
+    const reason = `"${name}" is on the public list of disposable email domains.`;
+    return { use: { kind: "disposable", reason }, evId: collector.add(receiptFromHttp(DISPOSABLE_LIST_SOURCE, res, "verified", reason)) };
+  } catch (err) {
+    collector.recordFailure(DISPOSABLE_LIST_SOURCE, errorMessage(err));
+    return null;
+  }
+}
+
+/**
+ * The account in "583231+octocat@users.noreply.github.com" or "1-sytses@users.noreply.gitlab.com". GitHub's older
+ * addresses have no ID. With one, GitHub also finds an account that has been renamed since.
+ */
+async function queryNoReplyAccount(
+  email: string,
+  collector: EvidenceCollector,
+  options: LookupOptions,
+): Promise<{ account: EmailLookupData["account"]; evId: string | null }> {
+  const [, digits, username, platform] =
+    /^(?:(\d+)\+)?([^+]+)@users\.noreply\.(github)\.com$/.exec(email) ??
+    /^(\d+)-(.+)@users\.noreply\.(gitlab)\.com$/.exec(email) ??
+    [];
+  if (!username) return { account: null, evId: null };
+  const id = digits ? Number(digits) : null;
+  const account = { id, username, displayName: null, exists: null };
+  if (platform === "gitlab") return { account: { ...account, platform, url: `https://gitlab.com/${username}` }, evId: null };
+
+  const source = "github-account";
+  const named = { ...account, platform: "github" as const, url: `https://github.com/${username}` };
+  collector.recordQuery(source);
+  try {
+    const res = await fetchJson<{ login?: string; name?: string | null; html_url?: string }>(
+      `https://api.github.com/${id === null ? `users/${encodeURIComponent(username)}` : `user/${id}`}`,
+      { ...options, headers: { Accept: "application/vnd.github+json" } },
+    );
+    if (res.status !== 404 && (!res.ok || !res.data?.login)) {
+      collector.recordFailure(source, `HTTP ${res.status}`);
+      return { account: named, evId: null };
+    }
+    collector.recordSuccess(source);
+    if (!res.data?.login) return { account: { ...named, exists: false }, evId: null };
+    const { login, name, html_url } = res.data;
+    return {
+      account: { ...named, username: login, displayName: name ?? null, url: html_url ?? `https://github.com/${login}`, exists: true },
+      evId: collector.add(receiptFromHttp(source, res, "official", `GitHub account ${login}${id === null ? "" : ` has the ID ${id}`}`)),
+    };
+  } catch (err) {
+    collector.recordFailure(source, errorMessage(err));
+    return { account: named, evId: null };
+  }
 }

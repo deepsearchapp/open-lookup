@@ -45,6 +45,8 @@ export interface FetchBytesResult {
   finalUrl: string;
   contentType: string;
   bytes: Uint8Array;
+  /** Whether the body was cut off at maxBytes. */
+  truncated: boolean;
   sha256: string;
   fetchedAt: string;
   headers: Headers;
@@ -107,7 +109,7 @@ export async function fetchText(
     const fetchedAt = nowIso();
     let text = "";
     if ((options.method ?? "GET") !== "HEAD" && res.body) {
-      const bytes = await readBoundedBytes(res, maxBytes);
+      const { bytes } = await readBoundedBytes(res, maxBytes);
       text = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
     }
     return {
@@ -184,7 +186,7 @@ export async function fetchBytes(
       signal,
     });
     const fetchedAt = nowIso();
-    const bytes = await readBoundedBytes(res, maxBytes);
+    const { bytes, truncated } = await readBoundedBytes(res, maxBytes);
     return {
       ok: res.ok,
       status: res.status,
@@ -192,6 +194,7 @@ export async function fetchBytes(
       finalUrl: res.url || url,
       contentType: res.headers.get("content-type") ?? "",
       bytes,
+      truncated,
       sha256: sha256Hex(bytes),
       fetchedAt,
       headers: res.headers,
@@ -201,11 +204,12 @@ export async function fetchBytes(
   }
 }
 
-async function readBoundedBytes(res: Response, maxBytes: number): Promise<Uint8Array> {
-  if (!res.body) return new Uint8Array();
+async function readBoundedBytes(res: Response, maxBytes: number): Promise<{ bytes: Uint8Array; truncated: boolean }> {
+  if (!res.body) return { bytes: new Uint8Array(), truncated: false };
   const reader = res.body.getReader();
   const chunks: Uint8Array[] = [];
   let total = 0;
+  let truncated = false;
   try {
     while (true) {
       const { done, value } = await reader.read();
@@ -217,6 +221,7 @@ async function readBoundedBytes(res: Response, maxBytes: number): Promise<Uint8A
           chunks.push(value.subarray(0, remaining));
           total += remaining;
         }
+        truncated = true;
         await reader.cancel().catch(() => {});
         break;
       }
@@ -232,7 +237,7 @@ async function readBoundedBytes(res: Response, maxBytes: number): Promise<Uint8A
     merged.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return merged;
+  return { bytes: merged, truncated };
 }
 
 export function errorMessage(error: unknown): string {

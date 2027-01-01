@@ -1,14 +1,18 @@
 import { readFile, stat } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import exifr from "exifr";
+import { readContentCredentials } from "../core/content-credentials.js";
 import { buildEscalationHint, EvidenceCollector, capEvidence } from "../core/evidence.js";
 import { errorMessage, fetchBytes, nowIso, sha256Hex } from "../core/http.js";
+import { detectImageFormat, readImageFile, type ImageFile } from "../core/image-file.js";
 import {
   SCHEMA_VERSION,
   type CandidateIdentity,
   type LookupResult,
   type PhotoLookupOptions,
 } from "../types.js";
+
+export { detectImageFormat } from "../core/image-file.js";
 
 export interface PhotoLookupData {
   sourceType: "local-file" | "remote-url";
@@ -22,14 +26,22 @@ export interface PhotoLookupData {
     detected: boolean;
     markers: string[];
     claimGenerators: string[];
+    /** The tools named in the recorded actions. */
+    softwareAgents: string[];
   };
+  /** What the file's own metadata says it is, in IPTC's terms, such as "digitalCapture" or "trainedAlgorithmicMedia". */
+  digitalSourceTypes: string[];
+  /** Metadata that says the image was made or edited with AI, by field. */
   aiMetadataHints: Record<string, string>;
   exif: {
     make: string | null;
     model: string | null;
     lensModel: string | null;
     software: string | null;
+    /** When the photo was taken, in local time. The UTC offset is there only if the file has one. */
     dateTimeOriginal: string | null;
+    /** When this file was made or digitized. */
+    createDate: string | null;
     modifyDate: string | null;
     artist: string | null;
     copyright: string | null;
@@ -42,202 +54,171 @@ export interface PhotoLookupData {
   pngTextChunks: Record<string, string>;
 }
 
-export function detectImageFormat(bytes: Uint8Array): string {
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "jpeg";
-  if (
-    bytes.length >= 8 &&
-    bytes[0] === 0x89 &&
-    bytes[1] === 0x50 &&
-    bytes[2] === 0x4e &&
-    bytes[3] === 0x47
-  ) {
-    return "png";
-  }
-  if (
-    bytes.length >= 12 &&
-    ascii(bytes, 0, 4) === "RIFF" &&
-    ascii(bytes, 8, 4) === "WEBP"
-  ) {
-    return "webp";
-  }
-  if (bytes.length >= 6 && (ascii(bytes, 0, 6) === "GIF87a" || ascii(bytes, 0, 6) === "GIF89a")) {
-    return "gif";
-  }
-  if (
-    bytes.length >= 4 &&
-    ((bytes[0] === 0x49 && bytes[1] === 0x49 && bytes[2] === 0x2a && bytes[3] === 0x00) ||
-      (bytes[0] === 0x4d && bytes[1] === 0x4d && bytes[2] === 0x00 && bytes[3] === 0x2a))
-  ) {
-    return "tiff";
-  }
-  if (bytes.length >= 12 && ascii(bytes, 4, 4) === "ftyp") {
-    const brand = ascii(bytes, 8, 4).toLowerCase();
-    if (brand.startsWith("avi")) return "avif";
-    if (brand.startsWith("hei") || brand.startsWith("mif")) return "heic";
-    return `isobmff(${brand})`;
-  }
-  return "unknown";
-}
-
 export function parseImageDimensions(bytes: Uint8Array, format: string): { width: number | null; height: number | null } {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  try {
-    if (format === "png" && bytes.length >= 24) {
-      return { width: view.getUint32(16, false), height: view.getUint32(20, false) };
-    }
-    if (format === "gif" && bytes.length >= 10) {
-      return { width: view.getUint16(6, true), height: view.getUint16(8, true) };
-    }
-    if (format === "jpeg") {
-      let offset = 2;
-      while (offset + 4 < bytes.length) {
-        if (bytes[offset] !== 0xff) {
-          offset++;
-          continue;
-        }
-        const marker = bytes[offset + 1]!;
-        if (marker === 0xd8 || marker === 0xd9 || (marker >= 0xd0 && marker <= 0xd7)) {
-          offset += 2;
-          continue;
-        }
-        const size = view.getUint16(offset + 2, false);
-        if (
-          (marker >= 0xc0 && marker <= 0xc3) ||
-          (marker >= 0xc5 && marker <= 0xc7) ||
-          (marker >= 0xc9 && marker <= 0xcb) ||
-          (marker >= 0xcd && marker <= 0xcf)
-        ) {
-          if (offset + 9 <= bytes.length) {
-            return {
-              height: view.getUint16(offset + 5, false),
-              width: view.getUint16(offset + 7, false),
-            };
-          }
-        }
-        if (size < 2) break;
-        offset += 2 + size;
-      }
-    }
-    if (format === "webp" && bytes.length >= 30) {
-      const chunk = ascii(bytes, 12, 4);
-      if (chunk === "VP8X" && bytes.length >= 30) {
-        const w = 1 + (bytes[24]! | (bytes[25]! << 8) | (bytes[26]! << 16));
-        const h = 1 + (bytes[27]! | (bytes[28]! << 8) | (bytes[29]! << 16));
-        return { width: w, height: h };
-      }
-      if (chunk === "VP8 " && bytes.length >= 30) {
-        return { width: view.getUint16(26, true) & 0x3fff, height: view.getUint16(28, true) & 0x3fff };
-      }
-      if (chunk === "VP8L" && bytes.length >= 25) {
-        const b0 = bytes[21]!;
-        const b1 = bytes[22]!;
-        const b2 = bytes[23]!;
-        const b3 = bytes[24]!;
-        const width = 1 + (((b1 & 0x3f) << 8) | b0);
-        const height = 1 + (((b3 & 0x0f) << 10) | (b2 << 2) | ((b1 & 0xc0) >> 6));
-        return { width, height };
-      }
-    }
-  } catch {
-    return { width: null, height: null };
-  }
-  return { width: null, height: null };
+  const { width, height } = readImageFile(bytes, format);
+  return { width, height };
 }
 
 export function extractPngTextChunks(bytes: Uint8Array): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (detectImageFormat(bytes) !== "png") return out;
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  let offset = 8;
-  while (offset + 12 <= bytes.length) {
-    const length = view.getUint32(offset, false);
-    const type = ascii(bytes, offset + 4, 4);
-    const dataStart = offset + 8;
-    const dataEnd = dataStart + length;
-    if (dataEnd > bytes.length) break;
-
-    if (type === "tEXt") {
-      const chunkBytes = bytes.subarray(dataStart, dataEnd);
-      const sep = chunkBytes.indexOf(0);
-      if (sep > 0) {
-        const key = new TextDecoder("latin1").decode(chunkBytes.subarray(0, sep));
-        const val = new TextDecoder("latin1").decode(chunkBytes.subarray(sep + 1));
-        out[key] = val.slice(0, 600);
-      }
-    } else if (type === "iTXt") {
-      const chunkBytes = bytes.subarray(dataStart, dataEnd);
-      const sep = chunkBytes.indexOf(0);
-      if (sep > 0 && sep + 3 < chunkBytes.length) {
-        const key = new TextDecoder("latin1").decode(chunkBytes.subarray(0, sep));
-        const compressionFlag = chunkBytes[sep + 1];
-        if (compressionFlag === 0) {
-          // skip compressionFlag, compressionMethod, languageTag\0, translatedKeyword\0
-          let cursor = sep + 3;
-          const langEnd = chunkBytes.indexOf(0, cursor);
-          if (langEnd >= 0) {
-            const transEnd = chunkBytes.indexOf(0, langEnd + 1);
-            if (transEnd >= 0) {
-              const val = new TextDecoder("utf-8", { fatal: false }).decode(chunkBytes.subarray(transEnd + 1));
-              out[key] = val.slice(0, 600);
-            }
-          }
-        }
-      }
-    }
-    offset = dataEnd + 4; // skip CRC
-  }
-  return out;
+  return readImageFile(bytes).text;
 }
 
-export function detectC2paMarkers(bytes: Uint8Array): {
-  detected: boolean;
-  markers: string[];
-  claimGenerators: string[];
-} {
-  // Scan Latin-1 representation for JUMBF / C2PA signatures (c2pa, jumb, c2ma, c2cs, caBX)
-  const sample = Buffer.from(bytes.subarray(0, Math.min(bytes.length, 4 * 1024 * 1024))).toString("latin1");
-  const markerDefs = ["c2pa", "jumb", "c2ma", "c2cs", "c2cl", "caBX", "urn:uuid:63327061"];
-  const found: string[] = [];
-  for (const marker of markerDefs) {
-    if (sample.includes(marker)) found.push(marker);
-  }
-  const detected = found.includes("c2pa") || found.includes("caBX") || (found.includes("jumb") && (found.includes("c2ma") || found.includes("c2cs")));
+export function detectC2paMarkers(bytes: Uint8Array): PhotoLookupData["c2pa"] {
+  return readC2pa(readImageFile(bytes).c2pa).c2pa;
+}
 
-  const claimGenerators = new Set<string>();
-  if (detected) {
-    const regex = /claim_generator[^\x20-\x7e]{0,8}([\x20-\x7e]{3,80})/gi;
-    let match: RegExpExecArray | null;
-    while ((match = regex.exec(sample)) !== null && claimGenerators.size < 5) {
-      const cleaned = match[1]!.replace(/[^\x20-\x7e]/g, "").trim();
-      if (cleaned.length >= 3) claimGenerators.add(cleaned);
+function readC2pa(store: Uint8Array | null) {
+  const raw = Buffer.from(store ?? []).toString("latin1");
+  const { claimGenerators, softwareAgents, descriptions, digitalSourceTypes } = readContentCredentials(store ?? new Uint8Array());
+  const markers = ["c2pa", "jumb", "c2ma", "c2cs", "c2cl"].filter((marker) => raw.includes(marker));
+  return { c2pa: { detected: store !== null, markers, claimGenerators, softwareAgents }, descriptions, digitalSourceTypes };
+}
+
+type Tags = Record<string, unknown>;
+
+/** IPTC's names for images made with, edited with or partly made of generative AI. */
+const AI_SOURCE_TYPES = ["trainedAlgorithmicMedia", "compositeWithTrainedAlgorithmicMedia", "compositeSynthetic"];
+const AI_NAME = /\b(?:midjourney|dall[-·.]?e|stable[ -]diffusion|comfyui|novelai|invokeai|openai|google ai|black forest labs|dreamina|ai[ -]generated)\b/i;
+const AI_SOFTWARE = new RegExp(`${AI_NAME.source}|\\b(?:firefly|imagen|flux)\\b`, "i");
+const AI_TEXT_CHUNKS = ["parameters", "prompt", "workflow", "invokeai_metadata", "sd-metadata", "dream", "aigc"];
+
+async function readMetadata(file: ImageFile): Promise<
+  Pick<PhotoLookupData, "c2pa" | "exif" | "digitalSourceTypes" | "aiMetadataHints"> & { unread: string[] }
+> {
+  const unread = file.problem ? [file.problem] : [];
+  const options = { mergeOutput: false, reviveValues: false, userComment: true, xmp: false, iptc: false };
+  const decode = async (name: "exif" | "xmp" | "iptc"): Promise<Tags> => {
+    const block = file[name];
+    if (!block) return {};
+    try {
+      const tags: Tags = (await (name === "exif" ? exifr.parse(block, options) : exifr.sidecar(block, {}, name))) ?? {};
+      if (Array.isArray(tags.errors)) unread.push(`${name}: ${tags.errors.map(errorMessage).join("; ").slice(0, 200)}`);
+      return tags;
+    } catch (error) {
+      unread.push(`${name}: ${errorMessage(error).slice(0, 200)}`);
+      return {};
     }
+  };
+
+  const tiff = (await decode("exif")) as Record<string, Tags | undefined>;
+  const { ifd0 = {}, exif = {}, gps = {} } = tiff;
+  const xmp: Tags = Object.assign({}, ...Object.values(await decode("xmp")));
+  const xmpText = (name: string) => unescapeXml(plainText(xmp[name]));
+  const iptc = await decode("iptc");
+  const { text } = file;
+
+  const { c2pa, descriptions, digitalSourceTypes: signedTypes } = readC2pa(file.c2pa);
+  const xmpTypes = ["DigitalSourceType", "DigitalSourceFileType"].flatMap((name) => xmpText(name)?.split("/").pop() ?? []);
+  const isAi = (type: string) => AI_SOURCE_TYPES.includes(type);
+  const aiMetadataHints: Record<string, string> = {};
+  const hint = (name: string, value: string | null, pattern: RegExp) => {
+    if (value && pattern.test(value)) aiMetadataHints[name] ??= value.slice(0, 600);
+  };
+  for (const [keyword, value] of Object.entries(text)) {
+    if (AI_TEXT_CHUNKS.includes(keyword.toLowerCase())) aiMetadataHints[keyword] = value;
   }
+  if (xmpTypes.some(isAi)) aiMetadataHints.DigitalSourceType = [...new Set(xmpTypes.filter(isAi))].join(", ");
+  const signedAi = [
+    ...signedTypes.filter(isAi),
+    ...descriptions.filter((description) => AI_NAME.test(description)),
+    ...[...c2pa.softwareAgents, ...c2pa.claimGenerators].filter((tool) => AI_SOFTWARE.test(tool)),
+  ];
+  if (signedAi.length > 0) aiMetadataHints.C2PA = [...new Set(signedAi)].join(", ");
+  // The label that China requires in AI images is an XMP property, a PNG text chunk or an Exif comment.
+  hint("AIGC", xmpText("AIGC"), /./);
+  hint("Software", plainText(ifd0.Software), AI_SOFTWARE);
+  hint("Software", plainText(text.Software), AI_SOFTWARE);
+  hint("Software", xmpText("CreatorTool"), AI_SOFTWARE);
+  hint("Make", plainText(ifd0.Make), AI_NAME);
+  hint("Credit", xmpText("Credit"), AI_NAME);
+  hint("Source", plainText(text.Source), AI_NAME);
+  hint("Description", plainText(text.Description), /\bJob ID: [0-9a-f]{8}-/);
+  hint("UserComment", userComment(tiff.userComment ?? ifd0[0x9286]), new RegExp(`"AIGC"\\s*:|\\bSteps: \\d+, |${AI_NAME.source}`, "i"));
 
   return {
-    detected,
-    markers: found,
-    claimGenerators: [...claimGenerators],
+    c2pa,
+    exif: {
+      make: plainText(ifd0.Make) ?? xmpText("Make"),
+      model: plainText(ifd0.Model) ?? xmpText("Model"),
+      lensModel: plainText(exif.LensModel) ?? xmpText("LensModel"),
+      software: plainText(ifd0.Software) ?? plainText(text.Software) ?? xmpText("CreatorTool"),
+      dateTimeOriginal:
+        isoDate(exif.DateTimeOriginal, exif.OffsetTimeOriginal) ?? isoDate(xmp.DateTimeOriginal) ?? isoDate(xmp.DateCreated),
+      createDate: isoDate(exif.CreateDate, exif.OffsetTimeDigitized) ?? isoDate(xmp.CreateDate),
+      modifyDate: isoDate(ifd0.ModifyDate, exif.OffsetTime) ?? isoDate(xmp.ModifyDate),
+      artist: plainText(ifd0.Artist) ?? xmpText("creator") ?? plainText(iptc.Byline) ?? plainText(text.Author),
+      copyright: plainText(ifd0.Copyright) ?? xmpText("rights") ?? plainText(iptc.CopyrightNotice) ?? plainText(text.Copyright),
+      gps: exifPosition(gps) ?? xmpPosition(xmp),
+    },
+    digitalSourceTypes: [...new Set([...xmpTypes, ...signedTypes])],
+    aiMetadataHints,
+    unread,
   };
 }
 
-function ascii(bytes: Uint8Array, offset: number, length: number): string {
-  let s = "";
-  for (let i = 0; i < length && offset + i < bytes.length; i++) {
-    s += String.fromCharCode(bytes[offset + i]!);
-  }
-  return s;
+/** The text of a metadata value. Some cameras leave old data after the NUL that ends it. */
+function plainText(value: unknown): string | null {
+  if (Array.isArray(value)) return value.map(plainText).filter(Boolean).join(", ") || null;
+  if (value && typeof value === "object") return plainText((value as Tags).value);
+  if (typeof value !== "string" && typeof value !== "number") return null;
+  return String(value).split("\0")[0]!.trim() || null;
 }
 
-function toIsoOrString(value: unknown): string | null {
-  if (!value) return null;
-  if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString();
-  if (typeof value === "string" && value.trim()) return value.trim();
-  return null;
+/** XMP is XML, and exifr leaves its escapes in the text. */
+function unescapeXml(value: string | null): string | null {
+  const names: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" };
+  return (
+    value?.replace(/&(?:#(\d+)|#x([\da-f]+)|(amp|lt|gt|quot|apos));/gi, (escape, decimal, hex, name) => {
+      const code = decimal ? Number(decimal) : parseInt(hex, 16);
+      return names[name] ?? (code <= 0x10ffff ? String.fromCodePoint(code) : escape);
+    }) ?? null
+  );
 }
 
-function asCleanString(value: unknown): string | null {
-  if (typeof value === "string" && value.trim()) return value.trim();
-  return null;
+/** An Exif comment starts with eight bytes that name its encoding. */
+function userComment(value: unknown): string | null {
+  if (!(value instanceof Uint8Array)) return plainText(value);
+  const text = value.subarray(8);
+  const isUtf16 = Buffer.from(value.subarray(0, 7)).toString("latin1") === "UNICODE";
+  return plainText(new TextDecoder(isUtf16 ? (text[0] === 0 ? "utf-16be" : "utf-16le") : "utf-8").decode(text));
+}
+
+/** Writes a metadata date as ISO 8601. It is local time, so it gets a UTC offset only if the file has one. */
+function isoDate(value: unknown, offset?: unknown): string | null {
+  const raw = plainText(Array.isArray(value) ? value[0] : value);
+  if (!raw || !/[1-9]/.test(raw)) return null;
+  const match = raw.match(/^(\d{4})[-:/.](\d\d)[-:/.](\d\d)(?:[T ]+(\d\d:\d\d(?::\d\d)?)(?:\.\d+)?\s*(Z|[+-]\d\d:\d\d)?)?$/);
+  if (!match) return raw;
+  const [, year, month, day, time, zone = plainText(offset)?.match(/^(?:Z|[+-]\d\d:\d\d)$/)?.[0] ?? ""] = match;
+  const date = `${year}-${month}-${day}`;
+  if (new Date(`${date}T${time ?? "00:00"}Z`).toJSON()?.slice(0, 10) !== date) return raw;
+  return time ? `${date}T${time}${zone}` : date;
+}
+
+type Position = NonNullable<PhotoLookupData["exif"]["gps"]>;
+
+/** Cameras without a fix leave the coordinates empty or at zero. */
+function position(latitude: number, longitude: number, altitude: number): Position | null {
+  if (!(Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180) || (latitude === 0 && longitude === 0)) return null;
+  return { latitude, longitude, altitude: Number.isFinite(altitude) ? altitude : null };
+}
+
+function exifPosition(gps: Tags): Position | null {
+  // Exif 3 added 2 and 3, which measure from the sea level instead of the ellipsoid.
+  const isBelowSea = [1, 3].includes(Number(gps.GPSAltitudeRef));
+  return position(Number(gps.latitude ?? NaN), Number(gps.longitude ?? NaN), Number(gps.GPSAltitude ?? NaN) * (isBelowSea ? -1 : 1));
+}
+
+/** XMP writes a coordinate as "48,53.3235N" and an altitude as "1204/10". */
+function xmpPosition(xmp: Tags): Position | null {
+  const degrees = (value: unknown): number => {
+    const match = plainText(value)?.match(/^(\d+),([\d.]+)(?:,([\d.]+))?([NSEW])$/);
+    if (!match) return NaN;
+    const size = Number(match[1]) + Number(match[2]) / 60 + Number(match[3] ?? 0) / 3600;
+    return /[SW]/.test(match[4]!) ? -size : size;
+  };
+  const [altitude, divisor = 1] = (plainText(xmp.GPSAltitude) ?? "NaN").split("/").map(Number);
+  return position(degrees(xmp.GPSLatitude), degrees(xmp.GPSLongitude), (altitude! / divisor) * (Number(xmp.GPSAltitudeRef) === 1 ? -1 : 1));
 }
 
 export async function lookupPhoto(
@@ -254,6 +235,24 @@ export async function lookupPhoto(
     "Local photo inspection checks binary metadata only; it does not run web-wide reverse image search.",
   ];
 
+  const failure = (normalizedQuery: string, summary: string, found: Partial<PhotoLookupData> = {}) =>
+    capEvidence({
+      schemaVersion: SCHEMA_VERSION,
+      kind: "photo",
+      query: target,
+      normalizedQuery,
+      retrievedAt: nowIso(),
+      mode: "free-public",
+      status: "error",
+      summary,
+      candidates: [],
+      data: { ...emptyPhotoData(isRemote ? "remote-url" : "local-file"), ...found },
+      warnings,
+      unknowns,
+      evidence: collector.list(),
+      meta: collector.meta(startedAt),
+    }, options.maxEvidence);
+
   let bytes: Uint8Array;
   let canonicalUrl: string;
   let label: string;
@@ -265,13 +264,11 @@ export async function lookupPhoto(
     }
     collector.recordQuery("photo-http-fetch");
     try {
-      const res = await fetchBytes(trimmed, {
-        ...options,
-        maxBytes: options.maxBytes ?? 15 * 1024 * 1024,
-      });
-      if (!res.ok) {
-        collector.recordFailure("photo-http-fetch", `HTTP ${res.status}`);
-        throw new Error(`Failed to fetch image URL (HTTP ${res.status}).`);
+      const maxBytes = options.maxBytes ?? 50 * 1024 * 1024;
+      const res = await fetchBytes(trimmed, { ...options, maxBytes });
+      if (!res.ok) throw new Error(`Failed to fetch image URL (HTTP ${res.status}).`);
+      if (res.truncated) {
+        throw new Error(`The file is larger than ${Math.round(maxBytes / 1024 / 1024)} MB. Download it and pass its local path.`);
       }
       collector.recordSuccess("photo-http-fetch");
       bytes = res.bytes;
@@ -289,22 +286,7 @@ export async function lookupPhoto(
       });
     } catch (err) {
       collector.recordFailure("photo-http-fetch", errorMessage(err));
-      return capEvidence({
-        schemaVersion: SCHEMA_VERSION,
-        kind: "photo",
-        query: target,
-        normalizedQuery: trimmed,
-        retrievedAt: nowIso(),
-        mode: "free-public",
-        status: "error",
-        summary: `Could not fetch remote image: ${errorMessage(err)}`,
-        candidates: [],
-        data: emptyPhotoData("remote-url"),
-        warnings,
-        unknowns,
-        evidence: collector.list(),
-        meta: collector.meta(startedAt),
-      }, options.maxEvidence);
+      return failure(trimmed, `Could not fetch remote image: ${errorMessage(err)}`);
     }
   } else {
     const absPath = resolve(trimmed);
@@ -330,95 +312,31 @@ export async function lookupPhoto(
       });
     } catch (err) {
       collector.recordFailure("photo-local-file", errorMessage(err));
-      return capEvidence({
-        schemaVersion: SCHEMA_VERSION,
-        kind: "photo",
-        query: target,
-        normalizedQuery: absPath,
-        retrievedAt: nowIso(),
-        mode: "free-public",
-        status: "error",
-        summary: `Could not read local image file "${trimmed}": ${errorMessage(err)}`,
-        candidates: [],
-        data: emptyPhotoData("local-file"),
-        warnings,
-        unknowns,
-        evidence: collector.list(),
-        meta: collector.meta(startedAt),
-      }, options.maxEvidence);
+      return failure(absPath, `Could not read local image file "${trimmed}": ${errorMessage(err)}`);
     }
   }
 
   const sha256 = sha256Hex(bytes);
   const format = detectImageFormat(bytes);
-  const dims = parseImageDimensions(bytes, format);
-  const pngTextChunks = extractPngTextChunks(bytes);
-  const c2pa = detectC2paMarkers(bytes);
-
+  if (format === "unknown") {
+    const isWebPage = /^\s*<(?:!doctype html|html)/i.test(Buffer.from(bytes.subarray(0, 200)).toString("latin1"));
+    return failure(
+      canonicalUrl,
+      `${label} is ${isWebPage ? "a web page, not an image" : "not an image this tool can read (JPEG, PNG, WebP, GIF, TIFF, HEIC or AVIF)"}.`,
+      { byteLength: bytes.byteLength, sha256 },
+    );
+  }
+  const file = readImageFile(bytes, format);
+  const { exif: exifData, c2pa, digitalSourceTypes, aiMetadataHints, unread } = await readMetadata(file);
   collector.recordQuery("exifr-local");
-  let rawExif: Record<string, unknown> | null = null;
-  try {
-    const parsed = await exifr.parse(bytes, {
-      tiff: true,
-      exif: true,
-      gps: true,
-      xmp: true,
-      iptc: true,
-      icc: false,
-    });
-    if (parsed && typeof parsed === "object") {
-      rawExif = parsed as Record<string, unknown>;
-    }
-    collector.recordSuccess("exifr-local");
-  } catch (err) {
-    collector.recordFailure("exifr-local", errorMessage(err));
+  if (unread.length > 0) collector.recordFailure("exifr-local", unread.join("; "));
+  else collector.recordSuccess("exifr-local");
+
+  if (unread.length > 0) {
+    warnings.push(
+      `Some of the metadata could not be read (${unread.join("; ")}), so the file may hold a camera, date or location that is missing here.`,
+    );
   }
-
-  const latitude = typeof rawExif?.latitude === "number" ? rawExif.latitude : null;
-  const longitude = typeof rawExif?.longitude === "number" ? rawExif.longitude : null;
-  const altitude = typeof rawExif?.GPSAltitude === "number" ? rawExif.GPSAltitude : null;
-
-  const exifData: PhotoLookupData["exif"] = {
-    make: asCleanString(rawExif?.Make),
-    model: asCleanString(rawExif?.Model),
-    lensModel: asCleanString(rawExif?.LensModel),
-    software: asCleanString(rawExif?.Software) ?? asCleanString(rawExif?.CreatorTool),
-    dateTimeOriginal: toIsoOrString(rawExif?.DateTimeOriginal ?? rawExif?.CreateDate),
-    modifyDate: toIsoOrString(rawExif?.ModifyDate),
-    artist: asCleanString(rawExif?.Artist) ?? asCleanString(rawExif?.Creator),
-    copyright: asCleanString(rawExif?.Copyright),
-    gps:
-      latitude !== null && longitude !== null
-        ? { latitude, longitude, altitude }
-        : null,
-  };
-
-  const aiMetadataHints: Record<string, string> = {};
-  for (const [k, v] of Object.entries(pngTextChunks)) {
-    const lower = k.toLowerCase();
-    if (
-      lower === "parameters" ||
-      lower === "prompt" ||
-      lower === "workflow" ||
-      lower.includes("ai") ||
-      lower.includes("midjourney") ||
-      lower.includes("software") ||
-      lower.includes("description") ||
-      lower.includes("digital")
-    ) {
-      aiMetadataHints[k] = v;
-    }
-  }
-  if (rawExif) {
-    const digitalSourceType = asCleanString(rawExif.DigitalSourceType);
-    if (digitalSourceType) {
-      aiMetadataHints.DigitalSourceType = digitalSourceType;
-    }
-    if (exifData.software && /midjourney|dall-?e|stable diffusion|comfyui|firefly|imagen|flux|photoshop/i.test(exifData.software)) {
-      aiMetadataHints.Software = exifData.software;
-    }
-  }
-
   if (exifData.gps) {
     warnings.push(
       `Embedded GPS coordinates detected (${exifData.gps.latitude.toFixed(5)}, ${exifData.gps.longitude.toFixed(5)}). Avoid sharing raw coordinates if this is a private photo.`,
@@ -434,6 +352,7 @@ export async function lookupPhoto(
       exifData.lensModel ||
       exifData.software ||
       exifData.dateTimeOriginal ||
+      exifData.createDate ||
       exifData.modifyDate ||
       exifData.artist ||
       exifData.copyright ||
@@ -447,11 +366,11 @@ export async function lookupPhoto(
     method: "local",
     sha256,
     confidence: "verified",
-    excerpt: `${format.toUpperCase()} ${dims.width ?? "?"}x${dims.height ?? "?"}, EXIF=${hasMeaningfulExif ? "present" : "none"}, C2PA=${c2pa.detected ? "detected" : "none"}`,
+    excerpt: `${format.toUpperCase()} ${file.width ?? "?"}x${file.height ?? "?"}, EXIF=${hasMeaningfulExif ? "present" : "none"}, C2PA=${c2pa.detected ? "detected" : "none"}`,
   });
 
   const signals: string[] = [
-    `${format.toUpperCase()}${dims.width && dims.height ? ` ${dims.width}×${dims.height}` : ""} (${bytes.byteLength} bytes)`,
+    `${format.toUpperCase()}${file.width && file.height ? ` ${file.width}×${file.height}` : ""} (${bytes.byteLength} bytes)`,
     `SHA-256: ${sha256.slice(0, 16)}…`,
   ];
   if (exifData.make || exifData.model) {
@@ -461,9 +380,8 @@ export async function lookupPhoto(
   if (exifData.software) signals.push(`Software: ${exifData.software}`);
   if (exifData.gps) signals.push(`GPS: ${exifData.gps.latitude.toFixed(5)}, ${exifData.gps.longitude.toFixed(5)}`);
   if (c2pa.detected) signals.push(`C2PA Content Credentials detected (${c2pa.markers.join(", ")})`);
-  if (Object.keys(aiMetadataHints).length > 0) {
-    signals.push(`Generation/editing metadata hints: ${Object.keys(aiMetadataHints).join(", ")}`);
-  }
+  const aiHints = Object.keys(aiMetadataHints);
+  if (aiHints.length > 0) signals.push(`AI metadata hints: ${aiHints.join(", ")}`);
 
   const candidate: CandidateIdentity = {
     id: `photo:${sha256.slice(0, 16)}`,
@@ -473,8 +391,8 @@ export async function lookupPhoto(
     summary: signals.slice(0, 4).join(" · "),
     identifiers: {
       format,
-      width: dims.width,
-      height: dims.height,
+      width: file.width,
+      height: file.height,
       byteLength: bytes.byteLength,
       sha256,
       hasExif: hasMeaningfulExif,
@@ -493,8 +411,8 @@ export async function lookupPhoto(
     normalizedQuery: canonicalUrl,
     retrievedAt: nowIso(),
     mode: "free-public",
-    status: "ok",
-    summary: `${label}: ${format.toUpperCase()} ${dims.width ?? "?"}×${dims.height ?? "?"}, EXIF ${hasMeaningfulExif ? "found" : "none"}, C2PA ${c2pa.detected ? "detected" : "not detected"}, GPS ${exifData.gps ? "present" : "none"}.`,
+    status: unread.length > 0 ? "partial" : "ok",
+    summary: `${label}: ${format.toUpperCase()} ${file.width ?? "?"}×${file.height ?? "?"}, EXIF ${hasMeaningfulExif ? "found" : unread.length > 0 ? "not readable" : "none"}, C2PA ${c2pa.detected ? "detected" : "not detected"}, GPS ${exifData.gps ? "present" : unread.length > 0 ? "unknown" : "none"}${aiHints.length > 0 ? `, AI hints: ${aiHints.join(", ")}` : ""}.`,
     candidates: [candidate],
     data: {
       sourceType: isRemote ? "remote-url" : "local-file",
@@ -502,12 +420,13 @@ export async function lookupPhoto(
       byteLength: bytes.byteLength,
       sha256,
       format,
-      width: dims.width,
-      height: dims.height,
+      width: file.width,
+      height: file.height,
       c2pa,
+      digitalSourceTypes,
       aiMetadataHints,
       exif: exifData,
-      pngTextChunks,
+      pngTextChunks: file.text,
     },
     warnings,
     unknowns,
@@ -529,7 +448,8 @@ function emptyPhotoData(sourceType: "local-file" | "remote-url"): PhotoLookupDat
     format: "unknown",
     width: null,
     height: null,
-    c2pa: { detected: false, markers: [], claimGenerators: [] },
+    c2pa: readC2pa(null).c2pa,
+    digitalSourceTypes: [],
     aiMetadataHints: {},
     exif: {
       make: null,
@@ -537,6 +457,7 @@ function emptyPhotoData(sourceType: "local-file" | "remote-url"): PhotoLookupDat
       lensModel: null,
       software: null,
       dateTimeOriginal: null,
+      createDate: null,
       modifyDate: null,
       artist: null,
       copyright: null,
