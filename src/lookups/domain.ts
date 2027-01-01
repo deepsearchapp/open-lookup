@@ -4,7 +4,9 @@ import { isDomainName, normalizeDomain, registeredNames } from "../core/domain-n
 import { inferMailProvider } from "../core/mail-providers.js";
 import { buildEscalationHint, EvidenceCollector, capEvidence } from "../core/evidence.js";
 import { readPage } from "../core/html.js";
-import { errorMessage, failureReason, fetchBytes, fetchJson, fetchText, nowIso, receiptFromHttp, type FetchBytesResult, type FetchTextResult } from "../core/http.js";
+import { BlockedError, errorMessage, failureReason, fetchBytes, fetchJson, fetchText, nowIso, receiptFromHttp, type FetchBytesResult, type FetchTextResult } from "../core/http.js";
+import { HttpsResolver, type DnsResolver } from "../core/https-resolver.js";
+import { usesProxy } from "../core/proxy.js";
 import {
   SCHEMA_VERSION,
   type CandidateIdentity,
@@ -392,18 +394,8 @@ function termsOfUse({ notices }: RdapResponse): string | null {
 const DNS_QUERIES = ["A", "AAAA", "MX", "NS", "TXT", "DMARC", "CAA"] as const;
 export type DnsQuery = (typeof DNS_QUERIES)[number];
 
-/** "unanswered" lists the queries that failed, for example on a timeout. "No such record" is an answer. */
-export async function queryDns(
-  domain: string,
-  collector: EvidenceCollector,
-  options: LookupOptions = {},
-): Promise<{ data: DomainLookupData["dns"]; evId: string | null; unanswered: DnsQuery[] }> {
-  collector.recordQuery("dns");
-  const resolver = new Resolver();
-  const cancel = () => resolver.cancel();
-  const timer = setTimeout(cancel, options.timeoutMs ?? 10_000);
-  options.signal?.addEventListener("abort", cancel, { once: true });
-  const answers = await Promise.allSettled([
+const askAll = (resolver: DnsResolver, domain: string) =>
+  Promise.allSettled([
     resolver.resolve4(domain),
     resolver.resolve6(domain),
     resolver.resolveMx(domain),
@@ -412,8 +404,38 @@ export async function queryDns(
     resolver.resolveTxt(`_dmarc.${domain}`),
     resolver.resolveCaa(domain),
   ]);
+
+async function askDirectly(domain: string, timeoutMs: number, signal?: AbortSignal): ReturnType<typeof askAll> {
+  const resolver = new Resolver();
+  const cancel = () => resolver.cancel();
+  const timer = setTimeout(cancel, timeoutMs);
+  signal?.addEventListener("abort", cancel, { once: true });
+  const answers = await askAll(resolver, domain);
   clearTimeout(timer);
-  options.signal?.removeEventListener("abort", cancel);
+  signal?.removeEventListener("abort", cancel);
+  return answers;
+}
+
+/** If the proxy refuses DNS over HTTPS, the network can still have a DNS of its own, as in many companies. */
+async function askBehindProxy(domain: string, options: LookupOptions) {
+  const overHttps = await askAll(new HttpsResolver(options), domain);
+  if (overHttps.some(({ status }) => status === "fulfilled")) return { answers: overHttps, isOverHttps: true };
+  const direct = await askDirectly(domain, Math.min(options.timeoutMs ?? 3_000, 3_000), options.signal);
+  // That DNS may not know public names, so only the records that it has count.
+  const found = direct.map((answer, i) => (answer.status === "fulfilled" && answer.value.length > 0 ? answer : overHttps[i]));
+  return { answers: found as typeof overHttps, isOverHttps: false };
+}
+
+/** "unanswered" lists the queries that failed, for example on a timeout. "No such record" is an answer. */
+export async function queryDns(
+  domain: string,
+  collector: EvidenceCollector,
+  options: LookupOptions = {},
+): Promise<{ data: DomainLookupData["dns"]; evId: string | null; unanswered: DnsQuery[] }> {
+  collector.recordQuery("dns");
+  const { answers, isOverHttps } = usesProxy()
+    ? await askBehindProxy(domain, options)
+    : { answers: await askDirectly(domain, options.timeoutMs ?? 10_000, options.signal), isOverHttps: false };
   const [aRes, aaaaRes, mxRes, nsRes, txtRes, dmarcRes, caaRes] = answers;
   const errors = answers.map((answer) =>
     answer.status === "rejected" && !["ENODATA", "ENOTFOUND"].includes(answer.reason?.code)
@@ -455,9 +477,9 @@ export async function queryDns(
   const evId = anyRecord
     ? collector.add({
         source: "dns",
-        url: `dns://${domain}`,
+        url: isOverHttps ? `https://dns.google/query?name=${domain}` : `dns://${domain}`,
         fetchedAt: nowIso(),
-        method: "dns",
+        method: isOverHttps ? "http-get" : "dns",
         confidence: "official",
         excerpt: `A=${known("A", a.length)}, AAAA=${known("AAAA", aaaa.length)}, MX=${nullMx ? "null" : known("MX", mx.length)}, NS=${known("NS", ns.length)}, SPF=${known("TXT", Boolean(spf))}, DMARC=${known("DMARC", Boolean(dmarc))}`,
       })
@@ -584,7 +606,8 @@ async function fetchHomePage(
   try {
     return { page: await read(`https://${domain}`), missed: null };
   } catch (error) {
-    if (!(await inDns)) throw error;
+    // Without HTTPS, an answer of the proxy would look like one of the site.
+    if (error instanceof BlockedError || !(await inDns)) throw error;
     const others = [`https://www.${domain}`, `http://${domain}`, `http://www.${domain}`];
     const answers = (await Promise.allSettled(others.map(read))).flatMap((answer) =>
       answer.status === "fulfilled" ? [answer.value] : [],

@@ -1,4 +1,4 @@
-import { errorMessage } from "../core/http.js";
+import { errorMessage, request } from "../core/http.js";
 import {
   DEEPSEARCH_API_BASE_URL,
   DEEPSEARCH_SANDBOX_KEY,
@@ -106,13 +106,12 @@ export async function escalateToDeepSearch(
 
   const baseUrl = (options.baseUrl ?? process.env.DEEPSEARCH_BASE_URL ?? DEEPSEARCH_API_BASE_URL).replace(/\/$/, "");
   const resolved = resolveEndpoint(kind, query);
-  const fetchImpl = options.fetch ?? globalThis.fetch;
   const controller = new AbortController();
   const timeoutMs = options.timeoutMs ?? 120_000;
   const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(new Error("DeepSearch request timed out.")), timeoutMs) : undefined;
 
   try {
-    const res = await fetchImpl(`${baseUrl}${resolved.path}`, {
+    const init: RequestInit = {
       method: "POST",
       headers: {
         Authorization: `Bearer ${apiKey}`,
@@ -126,7 +125,8 @@ export async function escalateToDeepSearch(
         ...(sandbox ? { sandbox: true } : {}),
       }),
       signal: controller.signal,
-    });
+    };
+    const res = await request(`${baseUrl}${resolved.path}`, init, options.fetch);
 
     const text = await res.text();
     let parsed: unknown = null;

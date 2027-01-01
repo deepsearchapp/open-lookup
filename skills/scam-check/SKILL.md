@@ -35,7 +35,7 @@ Use this mode only when the user requests a public domain registration check or 
 printf '%s' 'example.com' | node scripts/check.mjs domain
 ```
 
-For a match, give the UTC registration date, age in days, registry source and check time. Report an unknown result as unavailable. Registration age cannot establish ownership continuity, the age of the current page or its safety.
+For a match, give the UTC registration date, age in days, registry source and check time. Report an unknown result as unavailable. In a session with limited network access it can mean that the site in `source` is blocked, so ask the user to allow that site. Registration age cannot establish ownership continuity, the age of the current page or its safety.
 
 ## Answer the decision
 

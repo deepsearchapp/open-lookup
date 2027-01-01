@@ -11,7 +11,7 @@ Use `open-lookup` (via CLI or local MCP server) to inspect real public registrie
 
 1. **Keep candidates separate.** Never merge two companies in different jurisdictions or two accounts sharing a username unless verified proofs link them.
 2. **Cite every claim from `evidence[]`.** Every fact you state must trace back to an `evidence` URL, timestamp, and method returned by the tool.
-3. **Report `unknowns[]` honestly.** Missing records do not prove a clean history (for example, zero NHTSA recalls does not prove a clean vehicle title, and missing EXIF/C2PA does not prove an image is unedited). Say that something was not found only if `status` is `not_found`, which means that every source answered. Otherwise name the sources in `meta.sourcesFailed`: they gave no answer.
+3. **Report `unknowns[]` honestly.** Missing records do not prove a clean history (for example, zero NHTSA recalls does not prove a clean vehicle title, and missing EXIF/C2PA does not prove an image is unedited). Say that something was not found only if `status` is `not_found`, which means that every source answered. Otherwise name the sources in `meta.sourcesFailed`: they gave no answer. If a proxy blocked a site, ask the user to allow that site in the session's network settings.
 4. **Stay inside responsible-use boundaries.** Public sources only. Address lookups are strictly place-only (never resident names). Never use results for employment, housing, credit, or insurance decisions.
 5. **Ask before paid escalation.** Keyless lookups are always free and run first. Only pass `--deep` or call `deepsearch_escalate` when free registries are insufficient and the user wants deeper coverage.
 

@@ -10,6 +10,7 @@ Every lookup returns a strict JSON or citation-indexed Markdown envelope (`schem
 - Local stdio MCP server: `claude mcp add open-lookup -- npx -y --allow-remote=root https://github.com/deepsearchapp/open-lookup/releases/download/v0.2.2/open-lookup-0.2.2.tgz mcp`
 - Agent Skills: `skills/open-lookup/SKILL.md`, `skills/company-due-diligence/SKILL.md`, `skills/identity-disambiguation/SKILL.md`, `skills/photo-provenance/SKILL.md`
 - Scam Check: `skills/scam-check/SKILL.md` for suspicious messages and links. Local by default, with optional domain registration via RDAP.
+- Behind a proxy: uses `HTTPS_PROXY` with Node.js 22.21+ or 24.5+. Results name each site that the proxy blocks. Sites to allow: https://github.com/deepsearchapp/open-lookup#behind-a-proxy
 
 ## Lookup Commands & MCP Tools
 

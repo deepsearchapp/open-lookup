@@ -12,7 +12,9 @@
 ## Architecture
 
 - `src/types.ts` — Canonical `LookupResult<T>`, `CandidateIdentity`, `EvidenceReceipt`, and option types.
-- `src/core/http.ts` — Timeout-bounded native `fetch` wrapper with descriptive `User-Agent` and SHA-256 response digests.
+- `src/core/http.ts` — Timeout-bounded native `fetch` wrapper with descriptive `User-Agent` and SHA-256 response digests. Names the site that a proxy blocked.
+- `src/core/proxy.ts` — Makes Node.js use the proxy in `HTTPS_PROXY`. `skills/scam-check/scripts/proxy.mjs` is its copy for the skill, which runs without a build.
+- `src/core/https-resolver.ts` — Asks for DNS records over HTTPS, because DNS can't pass through a proxy.
 - `src/core/evidence.ts` — Deduplicating `EvidenceCollector` (`ev_1..ev_n`) and source status tracker.
 - `src/core/detect.ts` — Smart entity classifier for `open-lookup auto`.
 - `src/core/street-address.ts` — Tells street addresses and coordinates from company names.

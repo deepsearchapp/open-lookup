@@ -149,6 +149,8 @@ const photo = await lookupPhoto("./sample.jpg");
 console.log(photo.data.c2pa, photo.data.exif.gps);
 ```
 
+[Behind a proxy](#behind-a-proxy), start your program with `NODE_USE_ENV_PROXY=1`.
+
 ## Optional DeepSearch escalation
 
 `open-lookup` is complete and standalone on free public registries. When a task needs deeper public-source coverage that keyless registries cannot answer — full people dossiers, ported phone intelligence, web-wide reverse image appearances, or multi-step deep research — you can escalate explicitly:
@@ -165,6 +167,21 @@ open-lookup email "someone@example.com" --deep --json
 The free lookup runs first, and DeepSearch's answer comes as an addition under `deepsearch`. If DeepSearch can't answer, for example because the key is missing, you keep the free result. A warning then says why, and the exit code is 1. Input that the free lookup rejects as invalid isn't sent to DeepSearch.
 
 You can also connect DeepSearch's hosted OAuth 2.1 MCP server directly at `https://deepsearch.app/api/mcp` ([docs](https://deepsearch.app/ai/mcp)).
+
+## Behind a proxy
+
+Many cloud agents and company networks reach the internet only through a proxy. If `HTTPS_PROXY` is set, `open-lookup` uses that proxy, with Node.js 22.21+ or 24.5+. If the proxy blocks a site, the result names it. Where network access is limited, allow these sites first:
+
+| Lookup | Sites |
+| --- | --- |
+| `company` | `www.sec.gov`, `data.sec.gov`, `api.gleif.org`, `api.github.com`, and those for `domain` if you add `--domain` |
+| `handle` | `api.github.com`, `hacker-news.firebaseio.com`, `public.api.bsky.app`, `www.reddit.com`, `registry.npmjs.org`, `pypi.org`, `huggingface.co`, `pub.orcid.org`, `keybase.io` |
+| `domain` | the domain with and without `www.`, `dns.google`, `crt.sh`, `data.iana.org`, and the domain's registry and registrar, such as `rdap.verisign.com` |
+| `email` | `dns.google`, `raw.githubusercontent.com`, `gravatar.com`, `keys.openpgp.org`, and `api.github.com` for GitHub's no-reply addresses |
+| `vin` | `vpic.nhtsa.dot.gov`, `api.nhtsa.gov` |
+| `address` | `nominatim.openstreetmap.org`, `overpass-api.de`, `geocoding.geo.census.gov`, `api.opentopodata.org` in the US, `api.open-meteo.com` elsewhere |
+
+DNS can't pass through a proxy. Behind one, `open-lookup` asks Google's public DNS over HTTPS instead, so Google sees the domain names that you look up. If `dns.google` is blocked, it asks the DNS of your network.
 
 ## Responsible use & limits
 
