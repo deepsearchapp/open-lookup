@@ -10,6 +10,7 @@ import {
   type NhtsaComplaint,
   type NhtsaModel,
 } from "../core/nhtsa-models.js";
+import { adviceInText, takataAdvice, TAKATA_LIST_READ, TAKATA_LIST_URL } from "../core/recall-advice.js";
 import {
   SCHEMA_VERSION,
   type CandidateIdentity,
@@ -88,6 +89,7 @@ interface NhtsaRecallItem {
   Summary?: string;
   Consequence?: string;
   Remedy?: string;
+  Notes?: string;
   Manufacturer?: string;
   Make?: string;
   Model?: string;
@@ -141,6 +143,8 @@ export interface VinLookupData {
   /** The model names NHTSA was asked about, as in "C300" for a decoded C-Class. */
   nhtsaModels: string[];
   recallsCount: number | null;
+  /** NHTSA advises not to drive at least certain cars of this model and year, in a recall or on its Takata list. */
+  doNotDrive: boolean;
   /** All of them: first the ones with urgent advice, then the newest. */
   recalls: Array<{
     model: string | null;
@@ -362,6 +366,7 @@ export async function lookupVin(
         vehicle: null,
         nhtsaModels: [],
         recallsCount: null,
+        doNotDrive: false,
         recalls: [],
         complaintsCount: null,
         complaintsSample: [],
@@ -429,38 +434,56 @@ export async function lookupVin(
   const recallsCount = records?.recalls.count ?? null;
   const complaintsCount = records?.complaints.count ?? null;
   const nhtsaModels = records?.models.map((name) => name.model) ?? [];
-  const recalls = (records?.recalls.items ?? [])
-    .map((item) => ({
-      model: cleanField(item.Model),
-      campaignNumber: cleanField(item.NHTSACampaignNumber),
-      reportDate: isoDate(item.ReportReceivedDate, "day first"),
-      component: cleanField(item.Component),
-      summary: cleanField(item.Summary),
-      consequence: cleanField(item.Consequence),
-      remedy: cleanField(item.Remedy),
-      doNotDrive: item.parkIt === true,
-      parkOutside: item.parkOutSide === true,
-    }))
+  const listed = make && model && modelYear ? takataAdvice(make, model, modelYear) : null;
+  const advised = (records?.recalls.items ?? [])
+    .map((item) => {
+      const text = adviceInText([item.Summary, item.Consequence, item.Remedy, item.Notes]);
+      return {
+        recall: {
+          model: cleanField(item.Model),
+          campaignNumber: cleanField(item.NHTSACampaignNumber),
+          reportDate: isoDate(item.ReportReceivedDate, "day first"),
+          component: cleanField(item.Component),
+          summary: cleanField(item.Summary),
+          consequence: cleanField(item.Consequence),
+          remedy: cleanField(item.Remedy),
+          doNotDrive: item.parkIt === true || text.doNotDrive !== null,
+          parkOutside: item.parkOutSide === true || text.parkOutside !== null,
+        },
+        // Without NHTSA's flag the advice can depend on a condition, so the warning repeats it in full.
+        quote: item.parkIt || item.parkOutSide ? null : (text.doNotDrive ?? text.parkOutside),
+      };
+    })
     .sort(
-      (a, b) =>
+      ({ recall: a }, { recall: b }) =>
         Number(b.doNotDrive || b.parkOutside) - Number(a.doNotDrive || a.parkOutside) ||
         (b.reportDate ?? "").localeCompare(a.reportDate ?? ""),
     );
-  const doNotDrive = recalls.filter((recall) => recall.doNotDrive).map((recall) => recall.campaignNumber);
-  const parkOutside = recalls.filter((recall) => recall.parkOutside).map((recall) => recall.campaignNumber);
+  const recalls = advised.map(({ recall }) => recall);
+  const doNotDrive = recalls.filter((recall) => recall.doNotDrive).length;
+  const parkOutside = recalls.filter((recall) => recall.parkOutside).length;
   const advice = [
-    doNotDrive.length > 0 ? `${doNotDrive.length} with the advice "Do not drive"` : null,
-    parkOutside.length > 0 ? `${parkOutside.length} with the advice "Park outside"` : null,
+    listed ? `on NHTSA's "Do not drive" list for Takata air bags` : null,
+    doNotDrive > 0 ? `${doNotDrive} with the advice "Do not drive"` : null,
+    parkOutside > 0 ? `${parkOutside} with the advice "Park outside"` : null,
   ].filter(Boolean);
   const check = "Check at https://www.nhtsa.gov/recalls whether this VIN still needs the repair.";
-  if (doNotDrive.length > 0) {
-    warnings.push(`NHTSA advises owners not to drive this model until it is repaired: recall ${doNotDrive.join(", ")}. ${check}`);
-  }
-  if (parkOutside.length > 0) {
+  const flagged = (kind: "doNotDrive" | "parkOutside"): string =>
+    advised.flatMap(({ recall, quote }) => (recall[kind] && !quote ? [recall.campaignNumber] : [])).join(", ");
+  if (listed) {
     warnings.push(
-      `NHTSA advises owners to park this model outside and away from buildings until it is repaired, because it can catch fire: recall ${parkOutside.join(", ")}. ${check}`,
+      `NHTSA advises owners not to drive ${listed === "all" ? "this model" : "certain cars of this model"} until the Takata air bag is repaired: ${TAKATA_LIST_URL}. Its recall data leaves that out. ${check}`,
     );
   }
+  if (flagged("doNotDrive")) {
+    warnings.push(`NHTSA advises owners not to drive this model until it is repaired: recall ${flagged("doNotDrive")}. ${check}`);
+  }
+  if (flagged("parkOutside")) {
+    warnings.push(
+      `NHTSA advises owners to park this model outside and away from buildings until it is repaired, because it can catch fire: recall ${flagged("parkOutside")}. ${check}`,
+    );
+  }
+  warnings.push(...advised.flatMap(({ recall, quote }) => (quote ? [`Recall ${recall.campaignNumber} says: "${quote}" ${check}`] : [])));
   if (records) {
     warnings.push(...records.warnings);
     unknowns.push(
@@ -468,6 +491,16 @@ export async function lookupVin(
     );
   }
 
+  const listEvId = listed
+    ? collector.add({
+        source: "nhtsa-takata-list",
+        url: TAKATA_LIST_URL,
+        fetchedAt: `${TAKATA_LIST_READ}T00:00:00.000Z`,
+        method: "local",
+        confidence: "official",
+        excerpt: `Critical Do Not Drive Warning for ${listed === "certain" ? "certain cars of the" : "the"} ${modelYear} ${make} ${model}, in the copy of the list that comes with open-lookup`,
+      })
+    : null;
   const label = vehicle
     ? [vehicle.modelYear, vehicle.make, vehicle.model, vehicle.trim].filter(Boolean).join(" ") || validation.normalized
     : validation.normalized;
@@ -502,7 +535,7 @@ export async function lookupVin(
             ...(recallsCount !== null ? [`${recallsCount} recall campaign(s) on Make/Model/Year`] : []),
             ...advice.map((text) => `Recalls: ${text}`),
           ],
-          evidenceIds: [localEvId, ...(vpicEvId ? [vpicEvId] : []), ...(records?.evidenceIds ?? [])],
+          evidenceIds: [localEvId, ...(vpicEvId ? [vpicEvId] : []), ...(listEvId ? [listEvId] : []), ...(records?.evidenceIds ?? [])],
           url: decodeUrl,
         },
       ]
@@ -533,6 +566,7 @@ export async function lookupVin(
       vehicle,
       nhtsaModels,
       recallsCount,
+      doNotDrive: listed !== null || doNotDrive > 0,
       recalls,
       complaintsCount,
       complaintsSample: (records?.complaints.items ?? []).slice(0, 5).map((item) => ({

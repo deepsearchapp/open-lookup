@@ -168,7 +168,7 @@ export const COMMAND_INPUT_SCHEMAS: Record<LookupKind | "auto", Record<string, u
   },
   vin: {
     command: "open-lookup vin <17-char-vin>",
-    sources: ["Local ISO 3779 check-digit validation", "NHTSA vPIC DecodeVinValuesExtended", "NHTSA model names for the make and year", "NHTSA Recalls API", "NHTSA Complaints API"],
+    sources: ["Local ISO 3779 check-digit validation", "NHTSA vPIC DecodeVinValuesExtended", "NHTSA model names for the make and year", "NHTSA Recalls API", "NHTSA Complaints API", "NHTSA's Do Not Drive list for Takata air bags (comes with open-lookup)"],
     input: {
       type: "object",
       required: ["vin"],
