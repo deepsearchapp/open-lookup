@@ -72,6 +72,7 @@ export interface LookupResult<TData = Record<string, unknown>> {
   escalation?: EscalationHint;
   deepsearch?: {
     operation: string;
+    query: string;
     sandbox: boolean;
     requestId: string | null;
     result: unknown;

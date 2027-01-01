@@ -77,6 +77,18 @@ export const LOOKUP_RESULT_JSON_SCHEMA = {
         },
       },
     },
+    deepsearch: {
+      type: "object",
+      description: "DeepSearch's answer, if --deep or deep asked for it. The summary, candidates and data describe only the free sources.",
+      required: ["operation", "query", "sandbox", "requestId", "result"],
+      properties: {
+        operation: { type: "string" },
+        query: { type: "string", description: "What DeepSearch was asked about." },
+        sandbox: { type: "boolean", description: "True if the answer is a fixture and says nothing about the query." },
+        requestId: { type: ["string", "null"] },
+        result: { description: "The answer as the DeepSearch API sent it." },
+      },
+    },
     meta: {
       type: "object",
       required: ["durationMs", "sourcesQueried", "sourcesSucceeded", "sourcesFailed"],

@@ -1,3 +1,4 @@
+import { errorMessage } from "../core/http.js";
 import {
   DEEPSEARCH_API_BASE_URL,
   DEEPSEARCH_SANDBOX_KEY,
@@ -17,9 +18,18 @@ export interface DeepSearchEscalationOptions {
 
 export interface DeepSearchEscalationResponse {
   operation: string;
+  /** What DeepSearch was asked about. */
+  query: string;
   sandbox: boolean;
   requestId: string | null;
   result: unknown;
+}
+
+/** The parts of an answer that tell whether it is complete. */
+interface DeepSearchAnswer {
+  status?: string;
+  warning?: string;
+  events?: Array<{ type: string; message?: string }>;
 }
 
 function resolveEndpoint(kind: LookupKind, query: string): {
@@ -98,7 +108,7 @@ export async function escalateToDeepSearch(
   const resolved = resolveEndpoint(kind, query);
   const fetchImpl = options.fetch ?? globalThis.fetch;
   const controller = new AbortController();
-  const timeoutMs = options.timeoutMs ?? 60_000;
+  const timeoutMs = options.timeoutMs ?? 120_000;
   const timer = timeoutMs > 0 ? setTimeout(() => controller.abort(new Error("DeepSearch request timed out.")), timeoutMs) : undefined;
 
   try {
@@ -135,6 +145,7 @@ export async function escalateToDeepSearch(
 
     return {
       operation: resolved.operation,
+      query,
       sandbox: sandbox || apiKey.startsWith("dsk_test_"),
       requestId: res.headers.get("x-request-id"),
       result: parsed,
@@ -144,16 +155,44 @@ export async function escalateToDeepSearch(
   }
 }
 
+/** Adds DeepSearch's answer. Without one, the free result stays and a warning gives the reason. */
 export async function attachDeepSearchEscalation<TData>(
   baseResult: LookupResult<TData>,
   options: DeepSearchEscalationOptions = {},
 ): Promise<LookupResult<TData>> {
-  const queryForDeep =
-    baseResult.kind === "photo" ? baseResult.normalizedQuery : baseResult.normalizedQuery || baseResult.query;
-  const deep = await escalateToDeepSearch(baseResult.kind, queryForDeep, options);
+  const { kind, status, meta } = baseResult;
+  // An error without a failed source means that the input is invalid, and so does a phone number that isn't found.
+  if (meta.sourcesFailed.length === 0 && (status === "error" || (kind === "phone" && status === "not_found"))) {
+    return { ...baseResult, warnings: [...baseResult.warnings, "DeepSearch was not asked, because the input is invalid."] };
+  }
+
+  const started = Date.now();
+  const query = baseResult.normalizedQuery || baseResult.query;
+  const warnings = [...baseResult.warnings];
+  let deepsearch: DeepSearchEscalationResponse | undefined;
+  let error: string | undefined;
+  try {
+    deepsearch = await escalateToDeepSearch(kind, query, options);
+    const answer = deepsearch.result as DeepSearchAnswer | null;
+    error = answer?.events?.find(({ type }) => type === "error")?.message;
+    if (error || answer?.status === "partial") {
+      warnings.push(`DeepSearch's answer is incomplete. ${error ?? answer?.warning ?? ""}`.trim());
+    }
+  } catch (err) {
+    error = errorMessage(err);
+    warnings.push(`DeepSearch gave no answer. ${error}`);
+  }
   return {
     ...baseResult,
-    mode: "deepsearch",
-    deepsearch: deep,
+    ...(deepsearch ? { mode: "deepsearch", deepsearch } : {}),
+    // "not_found" needs an answer from every source, and "error" means that none of them gave one.
+    status: status === (error ? "not_found" : "error") ? "partial" : status,
+    warnings,
+    meta: {
+      durationMs: meta.durationMs + Date.now() - started,
+      sourcesQueried: [...meta.sourcesQueried, "deepsearch"],
+      sourcesSucceeded: error ? meta.sourcesSucceeded : [...meta.sourcesSucceeded, "deepsearch"],
+      sourcesFailed: error ? [...meta.sourcesFailed, { source: "deepsearch", error }] : meta.sourcesFailed,
+    },
   };
 }

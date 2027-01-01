@@ -276,17 +276,14 @@ export async function lookupPhone(
     warnings,
     unknowns,
     evidence: collector.list(),
-    escalation: buildEscalationHint(
-      main
-        ? {
+    ...(main
+      ? {
+          escalation: buildEscalationHint({
             reason: "Public numbering plans do not reveal line owner, ported carrier, or public profiles.",
             command: `open-lookup phone "${main.e164}" --deep`,
-          }
-        : {
-            reason: "For carrier intelligence, spam signals, and public profile matches tied to a phone number, escalate to DeepSearch.",
-            command: `open-lookup phone "${trimmed}" --deep`,
-          },
-    ),
+          }),
+        }
+      : {}),
     meta: collector.meta(startedAt),
   }, options.maxEvidence);
 }
