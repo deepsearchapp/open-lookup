@@ -9,6 +9,8 @@ AI agents frequently make the mistake of assuming `@alex` on GitHub, Reddit, and
 
 ## Procedure
 
+**If the `open-lookup` command is missing** and its MCP tools aren't connected, put `npx -y --allow-remote=root https://github.com/deepsearchapp/open-lookup/releases/download/v0.2.0/open-lookup-0.2.0.tgz` in its place. This needs Node.js 20.9 or newer. The tool isn't on npm, so `npx open-lookup` doesn't work.
+
 1. **Run keyless lookups first:**
    - For a username: `open-lookup handle "<handle>" --json` (or MCP `lookup_handle`).
    - For an email: `open-lookup email "<email>" --json` (or MCP `lookup_email`).
