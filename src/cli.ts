@@ -30,8 +30,8 @@ Usage:
 Lookup commands (zero API keys required):
   company <name>      SEC EDGAR + GLEIF LEI + GitHub Org (+ optional --domain)
   handle <username>   Public profiles across GitHub, HN, Bluesky, Reddit, npm, PyPI, HF, ORCID, Keybase
-  domain <domain>     RDAP + DNS (A/AAAA/MX/SPF/DMARC/CAA) + crt.sh + robots/llms/security.txt
-  email <address>     Syntax/role/disposable + domain MX/SPF/DMARC + Gravatar + OpenPGP
+  domain <domain>     RDAP + DNS (A/AAAA/MX/SPF/DMARC/CAA) + certificate + crt.sh + robots/llms/security.txt
+  email <address>     Syntax/role/webmail/alias/disposable + domain MX/SPF/DMARC + Gravatar + OpenPGP
   vin <17-char-vin>   ISO 3779 check-digit + NHTSA vPIC decode + NHTSA recalls & complaints
   phone <number>      100% local ITU/NANPA validation of one or more numbers, E.164, line type (0 network calls)
   address <place>     OSM Nominatim + US Census Geocoder + elevation + nearby OSM (place-only)
