@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, it } from "node:test";
 import { promisify } from "node:util";
+import { PACKAGE_VERSION } from "../src/types.js";
 
 const execFileAsync = promisify(execFile);
 const CLI_PATH = resolve(process.cwd(), "dist/cli.js");
@@ -55,6 +57,16 @@ describe("CLI errors and evidence limits", () => {
 });
 
 describe("MCP stdio server integration", () => {
+  it("is installed from this version's release in the documentation", () => {
+    for (const file of ["README.md", "llms.txt"]) {
+      const links = readFileSync(file, "utf8").match(/releases\/download\/\S+\.tgz/g) ?? [];
+      assert.ok(links.length > 0, file);
+      for (const link of links) {
+        assert.equal(link, `releases/download/v${PACKAGE_VERSION}/open-lookup-${PACKAGE_VERSION}.tgz`);
+      }
+    }
+  });
+
   it("initializes, lists all 10 tools, and executes lookup_phone over JSON-RPC stdio", async () => {
     const child = spawn(process.execPath, [CLI_PATH, "mcp"], {
       stdio: ["pipe", "pipe", "pipe"],

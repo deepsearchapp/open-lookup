@@ -7,7 +7,7 @@ Every lookup returns a strict JSON or citation-indexed Markdown envelope (`schem
 ## Install & Run (No API Key Required)
 
 - CLI one-shot: `npx -y github:deepsearchapp/open-lookup auto "stripe.com" --compact`
-- Local stdio MCP server: `claude mcp add open-lookup -- npx -y github:deepsearchapp/open-lookup mcp`
+- Local stdio MCP server: `claude mcp add open-lookup -- npx -y --allow-remote=root https://github.com/deepsearchapp/open-lookup/releases/download/v0.2.0/open-lookup-0.2.0.tgz mcp`
 - Agent Skills: `skills/open-lookup/SKILL.md`, `skills/company-due-diligence/SKILL.md`, `skills/identity-disambiguation/SKILL.md`, `skills/photo-provenance/SKILL.md`
 - Scam Check: `skills/scam-check/SKILL.md` for suspicious messages and links. Local by default, with optional domain registration via RDAP.
 
