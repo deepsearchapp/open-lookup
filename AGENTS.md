@@ -29,6 +29,7 @@
 - `src/lookups/*.ts` — Independent lookup modules (`company`, `handle`, `domain`, `email`, `vin`, `phone`, `address`, `photo`, `auto`).
 - `src/deepsearch/client.ts` — Optional escalation client for DeepSearch's public API (`DEEPSEARCH_API_KEY` or unmetered `--sandbox`).
 - `src/mcp/server.ts` — `@modelcontextprotocol/sdk` stdio MCP server (`McpServer` + `StdioServerTransport`).
+- `src/doctor.ts` — Asks every site that the lookups use. Keep its list and the one under "Behind a proxy" in the README the same.
 - `src/cli.ts` — CLI entry point (`bin: open-lookup`).
 - `skills/*/SKILL.md` — Installable Agent Skills following the `SKILL.md` standard.
 

@@ -170,7 +170,7 @@ You can also connect DeepSearch's hosted OAuth 2.1 MCP server directly at `https
 
 ## Behind a proxy
 
-Many cloud agents and company networks reach the internet only through a proxy. If `HTTPS_PROXY` is set, `open-lookup` uses that proxy, with Node.js 22.21+ or 24.5+. If the proxy blocks a site, the result names it. Where network access is limited, allow these sites first:
+Many cloud agents and company networks reach the internet only through a proxy. If `HTTPS_PROXY` is set, `open-lookup` uses that proxy, with Node.js 22.21+ or 24.5+. If the proxy blocks a site, the result names it. Where network access is limited, allow these sites first. `open-lookup doctor` shows which of them your computer can reach.
 
 | Lookup | Sites |
 | --- | --- |

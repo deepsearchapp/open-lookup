@@ -2,10 +2,11 @@
 import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { formatLookupResult, type OutputFormat } from "./core/format.js";
-import { errorMessage, fetchText } from "./core/http.js";
+import { errorMessage } from "./core/http.js";
 import { useProxyFromEnvironment } from "./core/proxy.js";
 import { getSchemaDocument } from "./core/schemas.js";
 import { attachDeepSearchEscalation } from "./deepsearch/client.js";
+import { diagnose, formatDiagnosis } from "./doctor.js";
 import { lookupAddress } from "./lookups/address.js";
 import { lookupAuto } from "./lookups/auto.js";
 import { lookupCompany } from "./lookups/company.js";
@@ -42,7 +43,7 @@ Lookup commands (zero API keys required):
 Agent & utility commands:
   mcp                 Start local stdio MCP server (for Claude Code, Codex, Cursor, Gemini CLI)
   schema [command]    Print JSON Schema for command inputs and LookupResult envelope
-  doctor              Verify runtime, local parsers, and public registry reachability
+  doctor              Check which of the public sources this computer can reach
 
 Output & behavior options:
   --json              Pretty JSON to stdout
@@ -178,72 +179,6 @@ class UsageError extends Error {
   }
 }
 
-async function runDoctor(format: OutputFormat): Promise<number> {
-  const checks = [
-    { name: "nhtsa-vpic", url: "https://vpic.nhtsa.dot.gov/api/vehicles/GetWMIsForManufacturer/honda?format=json" },
-    { name: "gleif-lei", url: "https://api.gleif.org/api/v1/lei-records?page[size]=1" },
-    { name: "github-api", url: "https://api.github.com/rate_limit" },
-    { name: "rdap", url: "https://data.iana.org/rdap/dns.json" },
-    { name: "osm-nominatim", url: "https://nominatim.openstreetmap.org/status.php?format=json" },
-  ];
-
-  const results = await Promise.all(
-    checks.map(async (check) => {
-      const started = Date.now();
-      try {
-        const res = await fetchText(check.url, { timeoutMs: 6_000, maxBytes: 16_384 });
-        return {
-          source: check.name,
-          ok: res.ok,
-          status: res.status,
-          latencyMs: Date.now() - started,
-        };
-      } catch (err) {
-        return {
-          source: check.name,
-          ok: false,
-          status: null,
-          latencyMs: Date.now() - started,
-          error: errorMessage(err),
-        };
-      }
-    }),
-  );
-
-  const report = {
-    version: PACKAGE_VERSION,
-    node: process.version,
-    deepsearchApiKeyConfigured: Boolean(process.env.DEEPSEARCH_API_KEY?.trim()),
-    deepsearchMcpEndpoint: DEEPSEARCH_MCP_ENDPOINT,
-    localModules: ["phone (libphonenumber-js/max)", "photo (exifr + PNG + C2PA)", "vin (ISO 3779)"],
-    publicSources: results,
-  };
-
-  if (format === "compact") {
-    process.stdout.write(`${JSON.stringify(report)}\n`);
-  } else if (format === "json") {
-    process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
-  } else {
-    const lines = [
-      `# open-lookup doctor (v${PACKAGE_VERSION})`,
-      "",
-      `- Node.js: \`${report.node}\``,
-      `- Local modules: ${report.localModules.join(", ")}`,
-      `- DeepSearch escalation key: \`${report.deepsearchApiKeyConfigured ? "configured" : "not set (optional — zero-key lookups work without it)"}\``,
-      "",
-      "## Public Registry Reachability",
-      "",
-      ...results.map(
-        (r) =>
-          `- **${r.source}**: ${r.ok ? "OK" : "UNREACHABLE"} (${r.status ?? r.error}, ${r.latencyMs}ms)`,
-      ),
-      "",
-    ];
-    process.stdout.write(lines.join("\n"));
-  }
-  return results.every((r) => r.ok) ? 0 : 1;
-}
-
 /** Returns the exit code, or null for the MCP server, which goes on until its client leaves. */
 export async function runCli(argv: string[]): Promise<number | null> {
   let args: ParsedCliArgs;
@@ -276,7 +211,9 @@ export async function runCli(argv: string[]): Promise<number | null> {
   }
 
   if (args.command === "doctor") {
-    return runDoctor(args.format);
+    const report = await diagnose({ timeoutMs: args.timeoutMs });
+    process.stdout.write(formatDiagnosis(report, args.format));
+    return report.publicSources.some(({ error }) => error) ? 1 : 0;
   }
 
   if (!LOOKUP_COMMANDS.has(args.command)) {
