@@ -32,7 +32,7 @@
 
 ## Engineering & product invariants
 
-1. **Zero native addons:** Keep runtime dependencies pure JS/TS so `npx` works across macOS, Linux, Windows, and containers without `node-gyp`.
+1. **Zero native addons:** Keep runtime dependencies pure JS/TS so `npx` works across macOS, Linux, Windows, and containers without `node-gyp`. `scripts/bundle.mjs` puts them into `dist/`, so they belong in `devDependencies`. With `dependencies`, npm would unpack thousands of files, and the first start on Windows would take about a minute.
 2. **Never silently merge identities:** Distinct corporate jurisdictions (`company`) and distinct platform accounts (`handle`) must remain separate items in `candidates[]`.
 3. **Every claim needs a receipt:** Attach an `EvidenceReceipt` (source, URL, timestamp, method, confidence, SHA-256 when available) for every retrieved source.
 4. **Explicit `unknowns[]`:** Always state what public sources cannot prove (e.g., no NHTSA recalls ≠ clean title; matching username ≠ same human; no EXIF/C2PA ≠ unedited photo).
@@ -44,7 +44,7 @@
 
 ```bash
 npm run typecheck   # strict tsc check across src + tests
-npm run build       # compile ESM + types to dist/ and chmod CLI
+npm run build       # bundle ESM and write types + third-party licenses to dist/
 npm test            # compile and run Node built-in test suite
 node dist/cli.js doctor --json
 ```
