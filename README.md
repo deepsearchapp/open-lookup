@@ -59,8 +59,16 @@ node dist/cli.js --help
 | `vin` / `lookup_vin` | Local ISO 3779 check-digit math + NHTSA vPIC decode + every NHTSA recall + NHTSA Complaints, under the model names NHTSA files them by | Warns first if NHTSA advises not to drive the model or to park it outside, also if only its website or the text of a recall says so. Notes that zero recalls never proves a clean title or accident history |
 | `phone` / `lookup_phone` | 100% local `libphonenumber-js/max` (E.164, country, line type, toll-free/VoIP, numbers that regulators keep for fiction), for one or more numbers | Zero network calls; never leaks numbers to third parties |
 | `address` / `lookup_address` | OSM Nominatim, US Census Geocoder, elevation (USGS via OpenTopoData in the US, Open-Meteo elsewhere), OSM Overpass nearby context | Strictly place & geography facts only — never returns resident names |
-| `photo` / `lookup_photo` | Local SHA-256, format/dimensions, `exifr` (EXIF/IPTC/XMP/GPS), AI generation labels, C2PA Content Credentials (read, not verified) | Local files stay on disk (`uploadedAnywhere: false`); flags GPS privacy risks |
+| `photo` / `lookup_photo` | Local SHA-256, format/dimensions, `exifr` (EXIF/IPTC/XMP/GPS), AI generation labels, C2PA Content Credentials (read, not verified) | Local files stay on disk (`uploadedAnywhere: false`); warns if the file says where the photo was taken, also in the video of a motion photo |
 | `auto` / `lookup_auto` | Classifies local photo, image URL, email, `@handle` or account link, VIN, phone, domain, address, or company and routes automatically | Reports detection confidence and reasoning on stderr |
+
+**To share a photo without its location,** remove the metadata from a copy, for example with [ExifTool](https://exiftool.org/), and check the copy. Open Lookup only reads files.
+
+```bash
+open-lookup photo photo.jpg
+exiftool -all= --icc_profile:all -tagsFromFile @ -orientation -o copy.jpg photo.jpg
+open-lookup photo copy.jpg
+```
 
 ## Local MCP server
 
