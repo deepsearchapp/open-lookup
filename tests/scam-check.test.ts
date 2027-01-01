@@ -97,6 +97,16 @@ describe("scam-check skill", () => {
     assert.equal(result.source, "https://registry.example/api/domain/example.com");
   });
 
+  it("asks registries that are missing from IANA's list", () => {
+    const result = run("domain", "example.ch", `
+      if (url === 'https://data.iana.org/rdap/dns.json') return Response.json({ services: [] });
+      if (url !== 'https://rdap.nic.ch/domain/example.ch') process.exit(92);
+      return Response.json({ldhName: 'example.ch', events: [{ eventAction: 'registration', eventDate: '2000-01-01' }]});
+    `);
+    assert.equal(result.registeredAt, "2000-01-01T00:00:00.000Z");
+    assert.equal(result.source, "https://rdap.nic.ch/domain/example.ch");
+  });
+
   it("keeps missing, mismatched and unavailable dates unknown", () => {
     for (const response of [
       "throw new Error('offline')",
