@@ -81,6 +81,11 @@ describe("company lookup by web address", () => {
     assert.equal(await searched(t, "münchen.example"), "münchen");
   });
 
+  it("searches for the name before a shared ending", async (t) => {
+    for (const address of ["acme.or.jp", "www2.acme.gob.ar", "acme.bank.in"]) assert.equal(await searched(t, address), "acme", address);
+    assert.equal(await searched(t, "docs.bank.example"), "bank");
+  });
+
   it("keeps a name that contains a dot when a domain is given", async (t) => {
     assert.equal(await searched(t, "J.P. Acme", "bank.example"), "J.P. Acme");
   });
