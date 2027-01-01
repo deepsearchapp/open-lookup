@@ -109,7 +109,7 @@ The skill also works directly from a checkout with Node 20.9+ and no dependencie
 printf '%s' 'Final notice! Pay the delivery fee at https://bit.ly/example' | node skills/scam-check/scripts/check.mjs text
 ```
 
-The local helper flags English message patterns and shows the host without opening the link. It cannot authenticate a sender or rule out fraud. Only the optional `domain` mode uses the network. It looks up the registry through IANA and sends the bare domain to that registry. Redact sensitive material before sharing it with an agent.
+The local helper flags English message patterns and shows the host without opening the link. For an email saved as `.eml`, use `email < message.eml` instead. It decodes the message, finds the links behind its buttons and repeats the sender check recorded by the mail server. The helper cannot authenticate a sender or rule out fraud. Only the optional `domain` mode uses the network. It looks up the registry through IANA and sends the bare domain to that registry. Redact sensitive material before sharing it with an agent.
 
 Or install manually (replace `~/.claude/skills` with `~/.codex/skills`, `~/.cursor/skills`, or `~/.agents/skills`):
 

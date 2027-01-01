@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { describe, it } from "node:test";
 
 // Run the skill exactly as installed, without a build step or live traffic.
-function check(mode: string, input: string, network = "process.exit(90)") {
+function check(mode: string, input: string | Buffer, network = "process.exit(90)") {
   const preload = "globalThis.fetch = async (url, options) => { " + network + " }";
   const result = spawnSync(process.execPath, [
     "--import", "data:text/javascript," + encodeURIComponent(preload),
@@ -13,7 +13,7 @@ function check(mode: string, input: string, network = "process.exit(90)") {
   return result;
 }
 
-function run(mode: string, input: string, network?: string) {
+function run(mode: string, input: string | Buffer, network?: string) {
   const result = check(mode, input, network);
   assert.equal(result.status, 0, result.stderr);
   assert.equal(result.stderr, "");
@@ -108,5 +108,126 @@ describe("scam-check skill", () => {
       assert.equal(result.status, "unknown");
       assert.equal(result.ageDays, undefined);
     }
+  });
+
+  // An email as it is stored. Mail apps show its HTML part, here in base64, instead of the plain one.
+  function source(html: string, headers: string[] = [], attachment = "photo.png") {
+    return [
+      "MIME-Version: 1.0", ...headers, 'Content-Type: multipart/mixed; boundary="outer"', "",
+      "--outer", "Content-Type: multipart/alternative; boundary=inner", "",
+      "--inner", "Content-Type: text/plain", "", "Not shown: https://hidden.example/", "",
+      "--inner", "Content-Type: text/html; charset=utf-8", "Content-Transfer-Encoding: base64", "",
+      Buffer.from(html).toString("base64").replace(/.{76}/g, "$&\r\n"), "", "--inner--",
+      "--outer", `Content-Disposition: attachment; filename="${attachment}"`, "Content-Transfer-Encoding: base64", "",
+      "AAAA".repeat(30000), "--outer--", "",
+    ].join("\r\n");
+  }
+
+  it("reads a whole encoded email and compares what it shows with where it leads", () => {
+    const name = "=?utf-8?B?" + Buffer.from("service@bank.com").toString("base64") + "?=";
+    const result = run("email", source(`<style>p { color: red }</style>
+      <p>Please ver<b>ify your acc</b>ount or it will be susp&#101;nded.</p>
+      <a href="https://login.fraud.example/session?user=jane-9917">www.bank.com/login</a>
+      <a href="https://bank.com/help">Help</a> <a href="https://bank.com/help">Help</a> <a href="#top">Top</a>`,
+    [`From: ${name} <jane@fraud.example>`, "Subject: =?utf-8?Q?Final_notice?="]));
+    assert.equal(result.from, "fraud.example");
+    assert.deepEqual(result.cues, [
+      "sender name shows another domain", "time pressure", "threat of losing access", "request to confirm or update details",
+    ]);
+    assert.deepEqual(result.links, [
+      { host: "login.fraud.example", observations: ["text shows www.bank.com"] },
+      { host: "bank.com", observations: [] },
+    ]);
+    assert.doesNotMatch(JSON.stringify(result), /jane|9917|session|service|Please/);
+  });
+
+  it("names the site inside a redirect, open hosting and buttons that write an email", () => {
+    const observations = (link: string) => run("email", source(`<p>A message with enough text to read.</p>${link}`)).links[0]?.observations;
+    const inside = ["contains a link to fraud.example"];
+    assert.deepEqual(observations('<a href="https://mail-filter.example/?url=https%3A%2F%2Ffraud.example%2Fa&amp;data=1">Open</a>'), inside);
+    assert.deepEqual(observations('<a href="https://www.google.com/amp/s/fraud.example/a">Open</a>'), inside);
+    const encoded = Buffer.from("https://fraud.example/a").toString("base64url");
+    assert.deepEqual(observations(`<a href="https://www.bing.com/ck/a?u=a1${encoded}">Open</a>`), inside);
+    assert.deepEqual(observations('<a href="https://bank-login.web.app/">Log in</a>'), ["hosting that anyone can use"]);
+    assert.deepEqual(observations('<a href="mailto:jane@mail.example?subject=Report">Report the sign-in</a>'), ["writes an email"]);
+    assert.equal(observations('<a href="mailto:help@bank.example">help@bank.example</a>'), undefined);
+  });
+
+  it("compares registered domains and names risky attachments", () => {
+    const cues = (headers: string[], attachment?: string) => run("email", source("<p>The report you asked for is attached.</p>", headers, attachment)).cues;
+    assert.deepEqual(cues(["From: Shop <news@mail.shop.co.uk>", "Reply-To: help@shop.co.uk"]), []);
+    assert.deepEqual(cues(["From: Shop <news@shop.co.uk>", "Reply-To: help@other.co.uk"]), ["different From and Reply-To domains"]);
+    assert.deepEqual(cues(["From: a@shop.example"], "Invoice.pdf.html"), ["attachment that opens a web page or runs code"]);
+  });
+
+  it("repeats what the last mail server recorded about the sender", () => {
+    const dmarc = (...headers: string[]) => run("email", source("<p>The report you asked for is attached.</p>", headers)).dmarc;
+    const other = "Authentication-Results: mx.fraud.example; dmarc=pass header.from=bank.example";
+    assert.equal(dmarc("From: a@bank.example"), null);
+    assert.equal(dmarc("Authentication-Results: mx.mail.example;\r\n spf=softfail; dmarc=fail header.from=bank.example", other), "fail");
+    assert.equal(dmarc("Authentication-Results: dkim.mail.example; dkim=none", other), null);
+    assert.equal(dmarc("Authentication-Results: dkim.mail.example; dkim=none", "Authentication-Results: dmarc.mail.example; dmarc=none"), "none");
+  });
+
+  it("shows an encoded email as its reader sees it, without full links", () => {
+    const html = '<title>Hidden</title><p>Hello Jane,</p><!-- hidden --><p>open <a href="https://fraud.example/?t=9917">your invoice</a> or https://fraud.example/?t=9917 now.</p>';
+    const result = run("read", source(html, ["From: Billing <a@fraud.example>", "Subject: Invoice https://fraud.example/?t=9917"]));
+    assert.equal(result.from, "Billing <a@fraud.example>");
+    assert.equal(result.subject, "Invoice [fraud.example]");
+    assert.equal(result.text, "Hello Jane,\n\nopen your invoice or [fraud.example] now.");
+    assert.deepEqual(result.attachments, ["photo.png"]);
+  });
+
+  it("recognizes common scam stories", () => {
+    for (const [text, cue] of [
+      ["Hi Mum, I dropped my phone in the sink. This is my new number.", "familiar person with a new number"],
+      ["Your parcel could not be delivered. Choose a new date.", "delivery problem"],
+      ["You have a tax refund waiting.", "prize, refund or other money to collect"],
+      ["You have an unpaid toll balance.", "fee, fine or debt to pay"],
+      ["Earn £300 per day from your sofa.", "job or easy money offer"],
+      ["Let's continue on WhatsApp.", "move to another chat app"],
+      ["Reply Y, then exit and open the link again.", "reply needed to open the link"],
+      ["A new device signed in. If this wasn't you, act on it.", "alert about something you did not do"],
+      ["Please update your billing information.", "request to confirm or update details"],
+      ["You have 4 undelivered messages.", "mail held back or mailbox full"],
+      ["Dear jane@mail.example, your documents are ready.", "greeting by email address"],
+    ]) assert.deepEqual(run("text", text!).cues, [cue], text);
+  });
+
+  it("keeps quiet on ordinary messages", () => {
+    for (const text of [
+      "Your parcel was left with a neighbour at 14:05.",
+      "Your code is 482913. Don't share it with anyone.",
+      "Fine, see you at the station. I'll pay for dinner.",
+      "You won't believe who I met today.",
+      "Free shipping on all orders. Gift cards available in store.",
+      "We're hiring! Read about remote work in this issue.",
+      "Our summer newsletter" + "\u200c\u00a0".repeat(40) + "The layer is 5 μm thick.",
+    ]) assert.deepEqual(run("text", text).cues, [], text);
+  });
+
+  it("finds links as people write them", () => {
+    const hosts = (text: string) => run("text", text).links.map((link: { host: string }) => link.host);
+    assert.deepEqual(hosts("Pay at toll-pay.example/r/9917 or log in at secure-bank.com.Thanks"), ["toll-pay.example", "secure-bank.com"]);
+    assert.deepEqual(hosts("Web:https://a.example/x, more...secure-bank.com, “https://b.example”, *https://c.example*"),
+      ["a.example", "secure-bank.com", "b.example", "c.example"]);
+    assert.deepEqual(hosts("https://a.example/?next=https://b.example/x"), ["a.example"]);
+    assert.deepEqual(hosts("See you today.Click he.re or write to jane@bank.com, e.g. at noon."), []);
+  });
+
+  it("warns about letters from another alphabet inside a word", () => {
+    assert.deepEqual(run("text", "Your \u0410pple order").cues, ["look-alike letters or reversed text"]);
+    assert.deepEqual(run("text", "Привет, Apple").cues, []);
+  });
+
+  it("reads pasted, damaged and UTF-16 messages and rejects Outlook files", () => {
+    const pasted = run("email", 'From: "bank.com" <a@fraud.example>\nSubject: Final notice\n\nYour card has been blocked.');
+    assert.deepEqual(pasted.cues, ["sender name shows another domain", "time pressure", "threat of losing access"]);
+    const cut = source("<p>Your card has been blocked.</p>".repeat(20)).replace("utf-8", "unknown").slice(0, 700);
+    assert.deepEqual(run("email", cut).cues, ["threat of losing access"]);
+    assert.deepEqual(run("text", Buffer.from("\ufeffYour card has been blocked.", "utf16le")).cues, ["threat of losing access"]);
+    const outlook = check("email", Buffer.from("d0cf11e0a1b11ae1", "hex"));
+    assert.equal(outlook.status, 1);
+    assert.match(outlook.stderr, /\.eml/);
   });
 });
