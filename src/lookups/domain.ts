@@ -1,4 +1,5 @@
 import { Resolver } from "node:dns/promises";
+import { isIP } from "node:net";
 import { isDomainName, normalizeDomain, registeredNames } from "../core/domain-name.js";
 import { buildEscalationHint, EvidenceCollector, capEvidence } from "../core/evidence.js";
 import { errorMessage, fetchJson, fetchText, nowIso, receiptFromHttp, type FetchTextResult } from "../core/http.js";
@@ -107,7 +108,9 @@ export async function lookupDomain(
       retrievedAt: nowIso(),
       mode: "free-public",
       status: "error",
-      summary: `Invalid domain name "${rawDomain}".`,
+      summary: isIP(domain) || isIP(rawDomain.trim())
+        ? `"${rawDomain}" is an IP address, and open-lookup only looks up domain names.`
+        : `Invalid domain name "${rawDomain}".`,
       candidates: [],
       data: emptyDomainData(domain),
       warnings,
