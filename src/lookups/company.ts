@@ -10,6 +10,9 @@ import {
 import { isDomainName, nameInDomain, normalizeDomain } from "../core/domain-name.js";
 import { lookupDomain, type DomainLookupData } from "./domain.js";
 
+/** SEC EDGAR requires a plain "AppName ContactEmail" without URLs or parentheses. */
+export const SEC_USER_AGENT = "DeepSearch open-lookup support@deepsearch.app";
+
 export interface GleifEntityRecord {
   lei: string;
   legalName: string;
@@ -466,11 +469,7 @@ async function querySecEdgar(
   collector: EvidenceCollector,
   options: LookupOptions,
 ): Promise<SecCompanyRecord[]> {
-  // SEC EDGAR requires a plain "AppName ContactEmail" User-Agent without URLs/parentheses.
-  const secOptions: LookupOptions = {
-    ...options,
-    userAgent: options.userAgent ?? "DeepSearch open-lookup support@deepsearch.app",
-  };
+  const secOptions: LookupOptions = { ...options, userAgent: options.userAgent ?? SEC_USER_AGENT };
   collector.recordQuery("sec-edgar");
   try {
     const tickersUrl = "https://www.sec.gov/files/company_tickers.json";

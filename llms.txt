@@ -24,7 +24,7 @@ Every lookup returns a strict JSON or citation-indexed Markdown envelope (`schem
 - `photo` / `lookup_photo`: Local SHA-256, dimensions, EXIF/IPTC/XMP/GPS, AI labels, C2PA Content Credentials (never uploads local files)
 - `auto` / `lookup_auto`: Smart entity type classifier + router
 - `schema`: JSON Schema for inputs and `LookupResult`
-- `doctor`: Runtime and public registry health check
+- `doctor`: Checks which of the public sources this computer can reach, and names those that a proxy blocks
 
 ## Optional DeepSearch Escalation
 
