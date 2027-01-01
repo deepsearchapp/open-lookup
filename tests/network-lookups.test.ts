@@ -533,10 +533,53 @@ describe("lookupVin under NHTSA's model names", () => {
     assert.ok(res.meta.sourcesFailed.some(({ source, error }) => source === "nhtsa-complaints" && error === "HTTP 503"));
   });
 
+  it("lists every recall, the ones with urgent advice first and then the newest", async () => {
+    const recalls = Array.from({ length: 12 }, (_, index) => ({
+      NHTSACampaignNumber: `${10 + index}V123000`,
+      ReportReceivedDate: `05/03/20${10 + index}`,
+      Consequence: "An inflator may explode.",
+      parkIt: index === 2,
+      parkOutSide: index === 1,
+    }));
+    const others = nhtsa({ decoded: { Make: "FORD", Model: "Focus", ModelYear: "2012" }, listed: ["FOCUS"] });
+    const res = await lookupVin("1FAHP3K26CL000000", {
+      fetch: async (input, init) =>
+        String(input).includes("recallsByVehicle") ? jsonResp({ Count: 12, results: recalls }) : others(input, init),
+    });
+    assert.equal(res.data.recallsCount, 12);
+    assert.deepEqual(
+      res.data.recalls.map(({ reportDate }) => reportDate),
+      [2012, 2011, 2021, 2020, 2019, 2018, 2017, 2016, 2015, 2014, 2013, 2010].map((year) => `${year}-03-05`),
+    );
+    const [first, second, third] = res.data.recalls;
+    assert.deepEqual([first?.doNotDrive, second?.parkOutside, third?.doNotDrive, third?.parkOutside], [true, true, false, false]);
+    assert.equal(first?.consequence, "An inflator may explode.");
+    assert.match(res.summary, /12 NHTSA recall\(s\), 1 with the advice "Do not drive", 1 with the advice "Park outside", 0 complaint/);
+    assert.ok(res.warnings.some((warning) => /not to drive .*: recall 12V123000\./.test(warning)));
+    assert.ok(res.warnings.some((warning) => /away from buildings .*: recall 11V123000\./.test(warning)));
+  });
+
+  it("explains a complaint count that is lower than NHTSA's", async () => {
+    const res = await lookupVin("1HGCM82633A000000", {
+      fetch: nhtsa({
+        decoded: { Make: "HONDA", Model: "Accord", ModelYear: "2003" },
+        listed: ["ACCORD"],
+        complaints: { "HONDA ACCORD": [[1, "1HGCM82633A", "ACCORD"], [2, "1HGCM82633A", "ACCORD"], [3, "", "HONDA"]] },
+      }),
+    });
+    assert.equal(res.data.complaintsCount, 2);
+    assert.ok(
+      res.evidence.some(({ excerpt }) =>
+        excerpt?.endsWith("3 NHTSA consumer complaint(s) filed under HONDA ACCORD 2003 (1 of them name another model)"),
+      ),
+    );
+  });
+
   it("reads the long complaint lists of common cars", async () => {
     const complaints = Array.from({ length: 3805 }, (_, index) => ({
       odiNumber: index + 1,
       vin: "1FAHP3K26CL",
+      dateComplaintFiled: "03/05/2012",
       summary: "The transmission shudders when pulling away from a stop. ".repeat(15),
       products: [{ type: "Vehicle", productMake: "FORD", productModel: "FOCUS" }],
     }));
@@ -546,6 +589,7 @@ describe("lookupVin under NHTSA's model names", () => {
         String(input).includes("complaintsByVehicle") ? jsonResp({ count: 3805, results: complaints }) : others(input, init),
     });
     assert.equal(res.data.complaintsCount, 3805);
+    assert.equal(res.data.complaintsSample[0]?.filedDate, "2012-03-05");
   });
 });
 

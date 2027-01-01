@@ -91,6 +91,9 @@ interface NhtsaRecallItem {
   Manufacturer?: string;
   Make?: string;
   Model?: string;
+  /** NHTSA's two urgent advisories, "Do not drive" and "Park outside". */
+  parkIt?: boolean;
+  parkOutSide?: boolean;
 }
 
 interface NhtsaList<T> {
@@ -138,13 +141,17 @@ export interface VinLookupData {
   /** The model names NHTSA was asked about, as in "C300" for a decoded C-Class. */
   nhtsaModels: string[];
   recallsCount: number | null;
+  /** All of them: first the ones with urgent advice, then the newest. */
   recalls: Array<{
     model: string | null;
     campaignNumber: string | null;
     reportDate: string | null;
     component: string | null;
     summary: string | null;
+    consequence: string | null;
     remedy: string | null;
+    doNotDrive: boolean;
+    parkOutside: boolean;
   }>;
   complaintsCount: number | null;
   complaintsSample: Array<{
@@ -162,6 +169,13 @@ function cleanField(val: string | null | undefined): string | null {
   const trimmed = val.trim();
   if (!trimmed || trimmed.toLowerCase() === "not applicable") return null;
   return trimmed;
+}
+
+/** NHTSA writes 6 March 2019 as 06/03/2019 in recalls and as 03/06/2019 in complaints. */
+function isoDate(text: string | undefined, order: "day first" | "month first"): string | null {
+  const [, first, second, year] = /^(\d\d)\/(\d\d)\/(\d{4})$/.exec(text?.trim() ?? "") ?? [];
+  if (!year) return cleanField(text);
+  return order === "day first" ? `${year}-${second}-${first}` : `${year}-${first}-${second}`;
 }
 
 /** NHTSA says "nothing found" with HTTP 400 and an empty list. */
@@ -273,13 +287,14 @@ async function lookupSafetyRecords(
   const recalls = await askForModels<NhtsaRecallItem>("nhtsa-recalls", uniqueModels(recallNames), modelYear, collector, options);
   const campaigns = uniqueBy(recalls.answers.flatMap(({ items }) => items), (item) => item.NHTSACampaignNumber);
 
-  const cite = (source: string, answers: NhtsaAnswer<unknown>[], what: string): string[] => {
+  const cite = <T>(source: string, answers: NhtsaAnswer<T>[], what: string, others?: (items: T[]) => number): string[] => {
     const found = answers.filter(({ count }) => count > 0);
-    return (found.length > 0 ? found : answers).map(({ name, res, count }) =>
-      collector.add(
-        receiptFromHttp(source, res, "official", `${count} ${what} filed under ${name.make} ${name.model} ${modelYear}`),
-      ),
-    );
+    return (found.length > 0 ? found : answers).map(({ name, res, count, items }) => {
+      const other = others?.(items);
+      const note = other ? ` (${other} of them name another model)` : "";
+      const excerpt = `${count} ${what} filed under ${name.make} ${name.model} ${modelYear}${note}`;
+      return collector.add(receiptFromHttp(source, res, "official", excerpt));
+    });
   };
   // Nothing under a name that NHTSA does not use for the vehicle says nothing about the vehicle.
   const known = own.length > 0 || (listed.length > 0 && filed.length === 0);
@@ -292,7 +307,9 @@ async function lookupSafetyRecords(
     complaints: { count: count(complaints.complete, total(complaints.answers, ownComplaints)), items: ownComplaints },
     evidenceIds: [
       ...cite("nhtsa-recalls", recalls.answers, "recall campaign(s)"),
-      ...cite("nhtsa-complaints", complaints.answers, "NHTSA consumer complaint(s)"),
+      ...cite("nhtsa-complaints", complaints.answers, "NHTSA consumer complaint(s)", (items) =>
+        counted.length > 0 ? items.filter((complaint) => !isAbout(complaint, counted)).length : 0,
+      ),
     ],
     warnings:
       listAnswered && !known
@@ -412,6 +429,38 @@ export async function lookupVin(
   const recallsCount = records?.recalls.count ?? null;
   const complaintsCount = records?.complaints.count ?? null;
   const nhtsaModels = records?.models.map((name) => name.model) ?? [];
+  const recalls = (records?.recalls.items ?? [])
+    .map((item) => ({
+      model: cleanField(item.Model),
+      campaignNumber: cleanField(item.NHTSACampaignNumber),
+      reportDate: isoDate(item.ReportReceivedDate, "day first"),
+      component: cleanField(item.Component),
+      summary: cleanField(item.Summary),
+      consequence: cleanField(item.Consequence),
+      remedy: cleanField(item.Remedy),
+      doNotDrive: item.parkIt === true,
+      parkOutside: item.parkOutSide === true,
+    }))
+    .sort(
+      (a, b) =>
+        Number(b.doNotDrive || b.parkOutside) - Number(a.doNotDrive || a.parkOutside) ||
+        (b.reportDate ?? "").localeCompare(a.reportDate ?? ""),
+    );
+  const doNotDrive = recalls.filter((recall) => recall.doNotDrive).map((recall) => recall.campaignNumber);
+  const parkOutside = recalls.filter((recall) => recall.parkOutside).map((recall) => recall.campaignNumber);
+  const advice = [
+    doNotDrive.length > 0 ? `${doNotDrive.length} with the advice "Do not drive"` : null,
+    parkOutside.length > 0 ? `${parkOutside.length} with the advice "Park outside"` : null,
+  ].filter(Boolean);
+  const check = "Check at https://www.nhtsa.gov/recalls whether this VIN still needs the repair.";
+  if (doNotDrive.length > 0) {
+    warnings.push(`NHTSA advises owners not to drive this model until it is repaired: recall ${doNotDrive.join(", ")}. ${check}`);
+  }
+  if (parkOutside.length > 0) {
+    warnings.push(
+      `NHTSA advises owners to park this model outside and away from buildings until it is repaired, because it can catch fire: recall ${parkOutside.join(", ")}. ${check}`,
+    );
+  }
   if (records) {
     warnings.push(...records.warnings);
     unknowns.push(
@@ -451,6 +500,7 @@ export async function lookupVin(
             validation.checkDigitValid ? "ISO 3779 check digit passed" : "Check digit mismatch",
             ...(vehicle.plantCountry ? [`Manufactured in ${[vehicle.plantCity, vehicle.plantState, vehicle.plantCountry].filter(Boolean).join(", ")}`] : []),
             ...(recallsCount !== null ? [`${recallsCount} recall campaign(s) on Make/Model/Year`] : []),
+            ...advice.map((text) => `Recalls: ${text}`),
           ],
           evidenceIds: [localEvId, ...(vpicEvId ? [vpicEvId] : []), ...(records?.evidenceIds ?? [])],
           url: decodeUrl,
@@ -462,7 +512,7 @@ export async function lookupVin(
   const status = candidates.length > 0 ? "ok" : notChecked ? "partial" : "not_found";
   const summary =
     candidates.length > 0
-      ? `${label} (VIN ${validation.normalized}) — ${recallsCount ?? "?"} NHTSA recall(s), ${complaintsCount ?? "?"} complaint(s).`
+      ? `${label} (VIN ${validation.normalized}) — ${[`${recallsCount ?? "?"} NHTSA recall(s)`, ...advice, `${complaintsCount ?? "?"} complaint(s)`].join(", ")}.`
       : notChecked
         ? `VIN ${validation.normalized} passed format checks, but the vehicle is unknown.${notChecked}`
         : `VIN ${validation.normalized} passed format checks, but NHTSA vPIC returned no decoded make/model.`;
@@ -483,18 +533,11 @@ export async function lookupVin(
       vehicle,
       nhtsaModels,
       recallsCount,
-      recalls: (records?.recalls.items ?? []).slice(0, 10).map((item) => ({
-        model: cleanField(item.Model),
-        campaignNumber: cleanField(item.NHTSACampaignNumber),
-        reportDate: cleanField(item.ReportReceivedDate),
-        component: cleanField(item.Component),
-        summary: cleanField(item.Summary),
-        remedy: cleanField(item.Remedy),
-      })),
+      recalls,
       complaintsCount,
       complaintsSample: (records?.complaints.items ?? []).slice(0, 5).map((item) => ({
         odiNumber: item.odiNumber ?? null,
-        filedDate: cleanField(item.dateComplaintFiled),
+        filedDate: isoDate(item.dateComplaintFiled, "month first"),
         components: cleanField(item.components),
         crash: Boolean(item.crash),
         fire: Boolean(item.fire),
