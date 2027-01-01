@@ -65,7 +65,7 @@ function web(t: TestContext, pages: Record<string, Answer>, addresses = ["192.0.
   const accepts: Record<string, string | null> = {};
   const answer: typeof fetch = async (input, init) => {
     const url = String(input);
-    if (/rdap\.org|crt\.sh/.test(url)) return new Response("", { status: 404 });
+    if (/rdap|crt\.sh/.test(url)) return new Response("", { status: 404 });
     asked.push(url);
     accepts[url] = new Headers(init?.headers).get("accept");
     const page = pages[url];
