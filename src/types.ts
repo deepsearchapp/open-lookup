@@ -85,7 +85,7 @@ export interface LookupResult<TData = Record<string, unknown>> {
 }
 
 export interface LookupOptions {
-  /** Per-request timeout in milliseconds (default: 10000). */
+  /** Per-request timeout in milliseconds (default: 10000, and 30000 for NHTSA's long complaint lists). */
   timeoutMs?: number;
   /** Custom fetch implementation (useful for tests or proxies). */
   fetch?: typeof globalThis.fetch;
