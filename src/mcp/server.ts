@@ -73,7 +73,7 @@ export function createOpenLookupMcpServer(): McpServer {
       description:
         "Check a public handle/username across keyless JSON APIs (GitHub, Hacker News, Bluesky, Reddit, npm, PyPI, Hugging Face, ORCID, Keybase). Treats every platform match as a distinct candidate. Shows which profiles link to each other or are proven with a Keybase signature, and warns when an owner names a different account, without falsely merging identities.",
       inputSchema: {
-        handle: z.string().min(1).describe("Username or handle (with or without leading @)."),
+        handle: z.string().min(1).describe("Username or handle (with or without leading @), or a link to a profile, repository or post."),
         platforms: z
           .array(z.enum(ALL_HANDLE_PLATFORMS as unknown as [string, ...string[]]))
           .optional()
@@ -215,7 +215,7 @@ export function createOpenLookupMcpServer(): McpServer {
     {
       title: "Auto-Detect & Lookup Entity",
       description:
-        "Automatically detect whether an input is a local photo, image URL, email, @handle, VIN, phone number, domain, street address, or company name, then run the matching keyless public lookup with evidence receipts.",
+        "Automatically detect whether an input is a local photo, image URL, email, @handle or account link, VIN, phone number, domain, street address, or company name, then run the matching keyless public lookup with evidence receipts.",
       inputSchema: {
         input: z.string().min(1).describe("Any entity string or local image path to classify and look up."),
         defaultCountry: z.string().length(2).optional().describe("Optional ISO country code if input is a local phone number."),

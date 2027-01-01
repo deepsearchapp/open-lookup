@@ -87,6 +87,18 @@ describe("input for auto", () => {
       assert.match(result.summary, /is an IP address/, input);
     }
   });
+
+  it("tells links to an account from links to a site or an image", () => {
+    for (const input of ["https://github.com/ada/notes", "https://github.com/ada/notes/blob/main/README.md", "x.com/ada", "https://x.com/ada/status/1"]) {
+      assert.equal(detectLookupKind(input).kind, "handle", input);
+    }
+    for (const input of ["https://github.com", "https://github.com/pricing", "https://ada.github.io/", "https://www.linkedin.com/company/ada", "stripe.com/pricing"]) {
+      assert.equal(detectLookupKind(input).kind, "domain", input);
+    }
+    for (const input of ["https://github.com/ada.png", "https://github.com/ada/notes/raw/main/cover.jpg?raw=true"]) {
+      assert.equal(detectLookupKind(input).kind, "photo", input);
+    }
+  });
 });
 
 describe("a name that no company has", () => {

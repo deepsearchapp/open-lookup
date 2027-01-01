@@ -130,6 +130,24 @@ describe("links between profiles with the same username", () => {
     assert.ok(late.res.meta.sourcesFailed.some(({ source }) => source === "github-social-accounts"));
   });
 
+  it("starts with the profile that a link leads to", async () => {
+    const huggingface = { path: "/api/users/ada/", body: { user: "ada", fullname: "Ada" } };
+    const { res } = await lookUp({ github: {}, huggingface }, "https://huggingface.co/ada/engine");
+    assert.deepEqual(res.data.profiles.map(({ platform }) => platform), ["huggingface", "github"]);
+    assert.equal(res.normalizedQuery, "ada");
+    const gone = await lookUp({ hackernews: "" }, "github.com/ada");
+    assert.match(gone.res.summary, /Found 1 .* hackernews\. There is no account at github\.com\/ada\./);
+  });
+
+  it("says which profiles link back to an account on another site", async () => {
+    const answers: Answers = { hackernews: "", bluesky: {}, keybase: [{ service_url: "https://twitter.com/Ada", state: 1 }] };
+    const { res } = await lookUp(answers, "https://x.com/ada/status/1");
+    assert.equal(res.data.profiles[0]!.platform, "keybase");
+    assert.match(res.summary, /x\.com\/ada itself is not checked, but keybase @ada links to it\./);
+    const stranger = await lookUp({ github: { accounts: ["https://x.com/ada_l"] } }, "https://x.com/ada");
+    assert.match(stranger.res.summary, /x\.com\/ada itself is not checked, and no profile found links to it\./);
+  });
+
   it("looks up usernames that start with an underscore", async () => {
     const { res, requests } = await lookUp({ hackernews: "" }, "_ada_");
     assert.equal(res.status, "ok");
