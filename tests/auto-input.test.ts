@@ -31,8 +31,33 @@ const EXAMPLES = {
     "T-Mobile",
     "Mercedes-Benz",
     "3M",
+    "1234567 Ontario Inc.",
+    "CIK: 0000320193",
+    "KVK 80522815",
+    "1-800-FLOWERS",
   ],
-  phone: ["tel:+1-415-555-2671;ext=5", "+1 415-555-2671 ext. 5", "+49 30/1234567", "(415) 555‑2671"],
+  email: [
+    "Jane Doe <jane@firm.example>",
+    "E-mail: jane@firm.example.",
+    "jane@firm.example; bob@firm.example",
+    "Firm GmbH, Hauptstr. 5, 10115 Berlin, info@firm.example",
+    "jane@firm.example2",
+  ],
+  phone: [
+    "tel:+1-415-555-2671;ext=5",
+    "+1 415-555-2671 ext. 5",
+    "+49 30/1234567",
+    "(415) 555‑2671",
+    "+90 249 6060",
+    "+1 415-555-2671 (office)",
+    "+49 30 227 70 000 / +49 30 227 71 000",
+    "0113911068;0113911049",
+    "020574707 or 020561202",
+    "Tel.: 030 1234567, Fax: 030 1234568",
+    "Téléphone : 05 61 42 58 64",
+    "电话：0591-8331 2309",
+    "０３-３５８１-１１１１",
+  ],
   handle: ["jane_doe99", "yyx990803", "deepseek-ai"],
 };
 
@@ -46,6 +71,13 @@ describe("input for auto", () => {
   it("takes the address out of a mail link", () => {
     const { kind, normalized } = detectLookupKind("mailto:Jane@Example.com?subject=Hello");
     assert.deepEqual([kind, normalized], ["email", "jane@example.com"]);
+  });
+
+  it("takes one address out of a text, and names them all if there are several", async () => {
+    assert.equal(detectLookupKind("Jane Doe <Jane@firm.example>").normalized, "jane@firm.example");
+    const { result } = await lookupAuto("jane@firm.example, bob@firm.example");
+    assert.deepEqual([result.kind, result.status], ["email", "error"]);
+    assert.match(result.warnings.join(), /jane@firm\.example, bob@firm\.example/);
   });
 
   it("says that IP addresses are not covered", async () => {
