@@ -8,6 +8,7 @@ import {
   type LookupOptions,
   type LookupResult,
 } from "../types.js";
+import { registryServer } from "../core/registries.js";
 
 export interface DomainLookupData {
   domain: string;
@@ -20,6 +21,8 @@ export interface DomainLookupData {
     updatedAt: string | null;
     expiresAt: string | null;
     nameservers: string[];
+    /** The registry's terms for using this data: a link, or the text if there is none. */
+    terms: string | null;
   } | null;
   dns: {
     a: string[];
@@ -67,16 +70,21 @@ export function inferMailProvider(mxHosts: string[]): string | null {
   return null;
 }
 
+interface RdapEntity {
+  roles?: string[];
+  vcardArray?: [string, Array<[string, Record<string, unknown>, string, unknown]>];
+  jscontact_card?: { name?: { full?: string } };
+  publicIds?: Array<{ type?: string; identifier?: string | number }>;
+}
+
 interface RdapResponse {
   ldhName?: string;
   handle?: string;
   status?: string[];
   events?: Array<{ eventAction?: string; eventDate?: string }>;
   nameservers?: Array<{ ldhName?: string }>;
-  entities?: Array<{
-    roles?: string[];
-    vcardArray?: [string, Array<[string, Record<string, unknown>, string, unknown]>];
-  }>;
+  entities?: RdapEntity[];
+  notices?: Array<{ title?: string; description?: string[]; links?: Array<{ href?: string }> }>;
 }
 
 interface CrtShRow {
@@ -131,6 +139,10 @@ export async function lookupDomain(
   if (dnsResult.evId) evidenceIds.push(dnsResult.evId);
   if (crtResult.evId) evidenceIds.push(crtResult.evId);
   evidenceIds.push(...webResult.evIds);
+
+  if (rdapResult.data?.terms) {
+    unknowns.push(`The registry has terms for using this registration data: ${rdapResult.data.terms}`);
+  }
 
   const registeredName = rdapResult.data?.ldhName?.toLowerCase() ?? domain;
   const partOf = registeredName === domain ? null : `part of ${registeredName}`;
@@ -249,16 +261,24 @@ async function queryRdap(
   collector: EvidenceCollector,
   options: LookupOptions,
 ): Promise<{ data: DomainLookupData["rdap"]; evId: string | null }> {
-  const query = (name: string) => fetchJson<RdapResponse>(`https://rdap.org/domain/${encodeURIComponent(name)}`, options);
   collector.recordQuery("rdap");
   try {
+    const ending = domain.split(".").at(-1)!;
+    const server = await registryServer(ending, options);
+    if (!server) {
+      collector.recordFailure("rdap", `no RDAP service for .${ending}`);
+      return { data: null, evId: null };
+    }
+    const headers = { Accept: "application/rdap+json, application/json" };
+    const query = (name: string) =>
+      fetchJson<RdapResponse>(`${server}domain/${encodeURIComponent(name)}`, { ...options, headers });
     const [name, longer] = registeredNames(domain);
     let res = await query(name!);
     if (res.status === 404 && longer) res = await query(longer);
     if (!res.ok || !res.data) {
       if (res.text.includes("No RDAP service")) {
-        // rdap.org's own 404 for a TLD like .de or .io. It says nothing about the domain.
-        collector.recordFailure("rdap", `no RDAP service for .${domain.split(".").at(-1)}`);
+        // rdap.org's own 404 for a TLD like .it or .se. It says nothing about the domain.
+        collector.recordFailure("rdap", `no RDAP service for .${ending}`);
         return { data: null, evId: null };
       }
       if (res.status === 404) {
@@ -273,16 +293,12 @@ async function queryRdap(
     const findEvent = (action: string) =>
       events.find((e) => e.eventAction?.toLowerCase() === action)?.eventDate ?? null;
 
-    let registrar: string | null = null;
-    for (const ent of res.data.entities ?? []) {
-      if (ent.roles?.includes("registrar") && Array.isArray(ent.vcardArray?.[1])) {
-        const fn = ent.vcardArray[1].find((item) => item[0] === "fn");
-        if (fn && typeof fn[3] === "string") {
-          registrar = fn[3];
-          break;
-        }
-      }
-    }
+    const registrar =
+      (res.data.entities ?? [])
+        .filter((entity) => entity.roles?.includes("registrar"))
+        .map(registrarName)
+        .find(Boolean) ?? null;
+    const terms = res.data.notices?.find(({ title }) => /\bterms\b|\buse\b.*\bpolicy\b/i.test(title ?? ""));
 
     const rdapData: DomainLookupData["rdap"] = {
       ldhName: res.data.ldhName ?? null,
@@ -293,8 +309,9 @@ async function queryRdap(
       updatedAt: findEvent("last changed"),
       expiresAt: findEvent("expiration"),
       nameservers: (res.data.nameservers ?? [])
-        .map((n) => n.ldhName)
+        .map((n) => n.ldhName?.toLowerCase().replace(/\.$/, ""))
         .filter((n): n is string => Boolean(n)),
+      terms: terms?.links?.find(({ href }) => href)?.href ?? ([terms?.description].flat().join(" ").trim() || null),
     };
 
     const evId = collector.add(
@@ -310,6 +327,15 @@ async function queryRdap(
     collector.recordFailure("rdap", errorMessage(err));
     return { data: null, evId: null };
   }
+}
+
+/** Registries put the name of a registrar in different fields, and some only give its number. */
+function registrarName({ vcardArray, jscontact_card: contact, publicIds }: RdapEntity): string | null {
+  const card = Array.isArray(vcardArray?.[1]) ? vcardArray[1] : [];
+  const [name, organization] = ["fn", "org"].map((key) => [card.find((item) => item?.[0] === key)?.[3]].flat()[0]);
+  const [id] = publicIds ?? [];
+  const names = [name, organization, contact?.name?.full, id?.identifier && `${id.type} ${id.identifier}`];
+  return names.map((value) => (typeof value === "string" ? value.trim() : "")).find(Boolean) ?? null;
 }
 
 const DNS_QUERIES = ["A", "AAAA", "MX", "NS", "TXT", "DMARC", "CAA"] as const;
