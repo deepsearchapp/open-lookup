@@ -14,11 +14,11 @@ AI agents frequently make the mistake of assuming `@alex` on GitHub, Reddit, and
 1. **Run keyless lookups first:**
    - For a username: `open-lookup handle "<handle>" --json` (or MCP `lookup_handle`).
    - For an email: `open-lookup email "<email>" --json` (or MCP `lookup_email`).
-2. **Treat every platform match as an independent candidate.** Present each profile in `candidates[]` with its platform, creation date, bio, website, and `evidence[].url`.
+2. **Treat every platform match as an independent candidate.** Present each profile in `candidates[]` with its platform, creation date, bio, website, and `evidence[].url`. Its `confidence` is about whether the profile exists, not about whose it is.
 3. **Evaluate correlation signals strictly:**
    - **Strong link:** cryptographic proof (a `signed_proof` from Keybase in `data.crossLinkHints`, OpenPGP key, Bluesky custom domain matching a verified GitHub website) or links in both directions (`mutual_links`).
    - **Needs a second signal:** `one_way_link`, `shared_account` and `shared_domain`. Anyone can link to an account or website that isn't theirs.
-   - **Speaks against a link:** a warning that the owner proves or lists a different account on that platform.
+   - **Speaks against a link:** a warning that the owner proves or lists a different account on that platform. To see that account, look up its link in the same way, for example `open-lookup handle "https://bsky.app/profile/<name>" --json`.
    - **Weak link:** matching handle string alone, matching first name, or similar topics. Never merge on weak signals alone.
 4. **Ask the user to choose a candidate** before building any deep profile or dossier.
 5. **Respect boundaries.** Public sources only. Never infer sensitive attributes, never query breach data, and never use findings for hiring, tenant screening, credit, or insurance decisions.
