@@ -3,6 +3,7 @@ import { realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { formatLookupResult, type OutputFormat } from "./core/format.js";
 import { errorMessage, fetchText } from "./core/http.js";
+import { useProxyFromEnvironment } from "./core/proxy.js";
 import { getSchemaDocument } from "./core/schemas.js";
 import { attachDeepSearchEscalation } from "./deepsearch/client.js";
 import { lookupAddress } from "./lookups/address.js";
@@ -243,7 +244,8 @@ async function runDoctor(format: OutputFormat): Promise<number> {
   return results.every((r) => r.ok) ? 0 : 1;
 }
 
-export async function runCli(argv: string[]): Promise<number> {
+/** Returns the exit code, or null for the MCP server, which goes on until its client leaves. */
+export async function runCli(argv: string[]): Promise<number | null> {
   let args: ParsedCliArgs;
   try {
     args = parseCliArgs(argv);
@@ -263,7 +265,7 @@ export async function runCli(argv: string[]): Promise<number> {
 
   if (args.command === "mcp") {
     await runMcpStdioServer();
-    return 0;
+    return null;
   }
 
   if (args.command === "schema") {
@@ -368,7 +370,8 @@ function isDirectExecution(): boolean {
 }
 
 if (isDirectExecution()) {
-  runCli(process.argv.slice(2)).then((code) => {
-    if (code !== 0) process.exit(code);
-  });
+  await useProxyFromEnvironment();
+  const code = await runCli(process.argv.slice(2));
+  // A proxy can keep the connection of a request that timed out for minutes, and Node.js would wait for that.
+  if (code !== null) process.stdout.write("", () => process.exit(code));
 }

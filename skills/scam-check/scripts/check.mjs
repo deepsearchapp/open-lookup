@@ -1,6 +1,7 @@
 import { domainToASCII } from 'node:url';
 import { readEmail } from './email.mjs';
 import { domainIn, inspectLink, linksIn, shortenLinks, site } from './links.mjs';
+import { useProxyFromEnvironment } from './proxy.mjs';
 import { registration } from './registration.mjs';
 import { invisible, plain, signs } from './signs.mjs';
 
@@ -77,6 +78,7 @@ async function run(mode) {
   if (process.argv.length !== 3 || !['email', 'read', 'text', 'link', 'domain'].includes(mode)) {
     throw new Error('Expected email, read, text, link or domain and input via stdin.');
   }
+  if (mode === 'domain') await useProxyFromEnvironment();
   const bytes = await readInput();
   const limit = 'English pattern matches only. Sender and destinations unverified.';
   if (mode === 'email') return { mode, ...inspectEmail(bytes), limit };
@@ -98,3 +100,5 @@ try {
   console.error(error.message);
   process.exitCode = 1;
 }
+// A proxy can keep the connection of a request that timed out for minutes, and Node.js would wait for that.
+process.stdout.write('', () => process.exit());
