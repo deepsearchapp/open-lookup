@@ -313,8 +313,15 @@ interface GleifApiResponse {
   }>;
 }
 
-const LEGAL_FORM =
-  / (?:com|inc|incorporated|llc|corp|corporation|ltd|limited|company|co|plc|p l c|lp|llp|gmbh|ag|se|kg|kgaa|bv|b v|nv|n v|sa|s a|sas|sarl|s a r l|srl|s r l|spa|s p a|ab|as|a s|oyj?|aktiengesellschaft|aktiebolag)$/;
+// A name can lose several parts one after the other: "Public Limited Company", "GmbH & Co. KG".
+const LEGAL_FORM = new RegExp(
+  ` (?:${[
+    "com|inc|incorporated|corp|corporation|company|co|llc|l l c|lp|l p|llp|plc|p l c|ltd|limited|unlimited|public|private|pvt|pty|pte",
+    "ag|aktiengesellschaft|gmbh|m b h|se|kg|kgaa|bv|b v|nv|n v|sa|s a|societe anonyme|sas|sarl|s a r l|s ar l|srl|s r l|spa|s p a",
+    "ab|ab publ|aktiebolag|as|a s|aps|oyj?|sl|s l|lda|ltda|limitada|sa de cv|s a de c v|sab de cv|s a b de c v|s de rl de cv|s de r l de c v",
+    "s r o|d o o|sp z o o|spolka akcyjna|anonim sirketi|bhd|berhad|tbk|jsc|pjsc",
+  ].join("|")})$`,
+);
 
 const LATIN_LETTERS: Record<string, string> = { æ: "ae", œ: "oe", ø: "o", ß: "ss", ł: "l", đ: "d", ð: "d", þ: "th", ı: "i" };
 
@@ -339,6 +346,18 @@ function coreName(name: string): string {
   return core;
 }
 
+/** The name as it is written, without its legal form: "Nestlé" for "Nestlé S.A.". */
+function withoutLegalForm(name: string): string {
+  const words = name.split(" ");
+  while (words.length > 1 && coreName(words.slice(0, -1).join(" ")) === coreName(name)) words.pop();
+  return words.join(" ");
+}
+
+/** The SEC adds a state, a country or "ADR" to some names: "Tailored Brands, Inc. / DE". */
+function withoutState(title: string): string {
+  return title.replace(/\s*\/\s*[A-Z]{2,3}\s*\/?$/, "");
+}
+
 /** 3 for the same name, 2 if a name starts with the query, 1 if it contains the query, 0 if not. Only whole words count. */
 function nameFit(name: string, query: string): number {
   const [core, wanted] = [coreName(name), coreName(query)];
@@ -347,9 +366,9 @@ function nameFit(name: string, query: string): number {
 }
 
 /** GLEIF finds "J. Crew Group" with "J. Crew", but not with "J.Crew", so initials are searched in both spellings. */
-function spellings(name: string): string {
+function spellings(name: string): string[] {
   const initials = /(?<!\p{L})(\p{L}{1,2})\.\s*(?=\p{L})/gu;
-  return [...new Set([name, name.replace(initials, "$1."), name.replace(initials, "$1. ")])].join(",");
+  return [...new Set([name, name.replace(initials, "$1."), name.replace(initials, "$1. ")])];
 }
 
 async function queryGleif(
@@ -362,8 +381,10 @@ async function queryGleif(
   // In a GLEIF filter these characters mean "or", "not" and ranges.
   const name = query.replace(/[,!<>]|\.{2,}/g, " ").trim();
   if (!name) return [];
-  const read = async (names: string, filter: string, what: string) => {
-    const url = `https://api.gleif.org/api/v1/lei-records?filter[entity.names]=${encodeURIComponent(names)}&${filter}`;
+  // GLEIF only finds names with every word, and "HALMA PUBLIC LIMITED COMPANY" lacks a word of "Halma plc".
+  const shortName = withoutLegalForm(name);
+  const read = async (names: string[], filter: string, what: string) => {
+    const url = `https://api.gleif.org/api/v1/lei-records?filter[entity.names]=${encodeURIComponent(names.join(","))}&${filter}`;
     const res = await fetchJson<GleifApiResponse>(url, {
       ...options,
       headers: { Accept: "application/vnd.api+json" },
@@ -383,18 +404,23 @@ async function queryGleif(
   // Large groups registered early, so the oldest current registrations include them.
   const [main, closest] = await Promise.allSettled([
     read(
-      /[\s.]/.test(name) ? spellings(name) : `${name},${name}.com`,
+      [...new Set([name, shortName])].flatMap((one) => (/[\s.]/.test(one) ? spellings(one) : [one, `${one}.com`])),
       "filter[entity.category]=GENERAL&filter[registration.status]=ISSUED&sort=registration.initialRegistrationDate&page[size]=200",
       "current companies",
     ),
     read(spellings(name), "page[size]=25", "entities"),
   ]);
-  const failure = [main, closest].find((answer) => answer.status === "rejected");
+  const answers = [main, closest];
+  const isFound = answers.some(
+    (answer) => answer.status === "fulfilled" && answer.value.records.some((record) => bestFit(record, (found) => nameFit(found, query)) >= 2.5),
+  );
+  if (shortName !== name && !isFound) answers.push(...(await Promise.allSettled([read(spellings(shortName), "page[size]=25", "entities")])));
+  const failure = answers.find((answer) => answer.status === "rejected");
   if (failure) collector.recordFailure("gleif-lei", errorMessage(failure.reason));
   else collector.recordSuccess("gleif-lei");
 
   const found = new Map<string, GleifEntityRecord>();
-  for (const answer of [main, closest]) {
+  for (const answer of answers) {
     if (answer.status === "rejected") continue;
     for (const record of answer.value.records) if (!found.has(record.lei)) found.set(record.lei, record);
   }
@@ -431,14 +457,15 @@ function toGleifRecord(row: NonNullable<GleifApiResponse["data"]>[number], evide
   };
 }
 
+/** The best fit of a record's names. Other names count a little less than the legal name, and former names less than both. */
+function bestFit({ legalName, otherNames, formerNames }: GleifEntityRecord, fitOf: (name: string) => number): number {
+  return Math.max(fitOf(legalName), ...otherNames.map((name) => fitOf(name) - 0.5), ...formerNames.map((name) => fitOf(name) - 1.5));
+}
+
 /** The main company of a group goes first, unless the query is the full legal name of another one. */
 function scoreGleifRecord(record: GleifEntityRecord, query: string): number {
-  const isFullName = plainName(query) !== coreName(query) && plainName(record.legalName) === plainName(query);
-  const fit = Math.max(
-    isFullName ? 6 : nameFit(record.legalName, query),
-    ...record.otherNames.map((name) => nameFit(name, query) - 0.5),
-    ...record.formerNames.map((name) => nameFit(name, query) - 1.5),
-  );
+  const isFullName = (name: string) => plainName(query) !== coreName(query) && plainName(name) === plainName(query);
+  const fit = bestFit(record, (name) => (isFullName(name) ? 6 : nameFit(name, query)));
   if (fit <= 0) return 0;
   return fit + (record.isGroupParent ? 2 : 0) + (record.status === "ACTIVE" ? 0.5 : 0);
 }
@@ -506,7 +533,7 @@ async function querySecEdgar(
     // A company has one entry for each of its tickers.
     const filers = new Set<number>();
     const scored = entries
-      .map((entry) => ({ entry, score: entry.ticker.toUpperCase() === ticker ? 4 : nameFit(entry.title, query) }))
+      .map((entry) => ({ entry, score: entry.ticker.toUpperCase() === ticker ? 4 : nameFit(withoutState(entry.title), query) }))
       .filter((item) => item.score > 0)
       .sort((a, b) => b.score - a.score)
       .filter(({ entry }) => !filers.has(entry.cik_str) && filers.add(entry.cik_str))
