@@ -51,10 +51,11 @@ Example for a delivery fee text with a short link:
 
 Lead with the steps that fit what happened, the most urgent first:
 
-- **Paid, or gave card or bank details:** Call the bank now, at the number on the card or in its app, and ask it to stop the payment.
+- **Paid, or gave card or bank details:** Contact the bank now, at the number on the card or in its app, and ask it to stop the payment. If they paid through a payment app, a wire transfer, a gift card or cryptocurrency, contact that company.
 - **Gave a one-time code:** Someone may be in the account already. Contact the bank or service now through its own app or site.
 - **Gave a password:** Change it on the real site and everywhere else it was used, and turn on two-step sign-in.
-- **Opened a file, installed something or let someone control the device:** Run a full scan with up-to-date security software. On a work device, tell the IT department.
+- **Opened a file or installed something:** Stop signing in to accounts on that device. Run a full scan with up-to-date security software, then change the passwords used on it. On a work device, tell the IT department.
+- **Let someone control the device:** Tell the bank now, and delete the remote access software. Then scan the device and change the passwords as above.
 - **Only opened the page:** Close it, and delete anything it downloaded without opening it.
 
 Warn them that whoever offers to get the money back is often the next scammer.
