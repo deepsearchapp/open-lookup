@@ -15,9 +15,15 @@
 - `src/core/http.ts` — Timeout-bounded native `fetch` wrapper with descriptive `User-Agent` and SHA-256 response digests.
 - `src/core/evidence.ts` — Deduplicating `EvidenceCollector` (`ev_1..ev_n`) and source status tracker.
 - `src/core/detect.ts` — Smart entity classifier for `open-lookup auto`.
+- `src/core/street-address.ts` — Tells street addresses and coordinates from company names.
 - `src/core/domain-name.ts` — Normalizes domains, including international names, and finds the registered part.
+- `src/core/image-file.ts` — Finds the size and the metadata blocks in image files.
+- `src/core/content-credentials.ts` — Reads what C2PA Content Credentials say, without verifying them.
 - `src/core/format.ts` — Markdown, pretty JSON, and compact JSON formatters.
+- `src/core/email-address.ts` — Finds the email addresses in a text.
+- `src/core/mail-domains.ts` — Tells personal mailboxes, aliases and disposable addresses from an organization's own mail domain.
 - `src/core/schemas.ts` — Self-describing JSON Schema generator.
+- `src/core/nhtsa-models.ts` — Finds the model names NHTSA files a decoded vehicle's recalls and complaints under.
 - `src/lookups/*.ts` — Independent lookup modules (`company`, `handle`, `domain`, `email`, `vin`, `phone`, `address`, `photo`, `auto`).
 - `src/deepsearch/client.ts` — Optional escalation client for DeepSearch's public API (`DEEPSEARCH_API_KEY` or unmetered `--sandbox`).
 - `src/mcp/server.ts` — `@modelcontextprotocol/sdk` stdio MCP server (`McpServer` + `StdioServerTransport`).

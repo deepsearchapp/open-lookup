@@ -145,7 +145,7 @@ export const COMMAND_INPUT_SCHEMAS: Record<LookupKind | "auto", Record<string, u
   },
   email: {
     command: "open-lookup email <address>",
-    sources: ["Local RFC syntax + role/disposable checks", "Domain MX/SPF/DMARC DNS", "Gravatar SHA-256 profile/avatar", "keys.openpgp.org", "Keybase"],
+    sources: ["Local syntax, role, webmail and alias checks", "Public list of disposable domains (disposable-email-domains)", "Domain MX/SPF/DMARC DNS", "Gravatar SHA-256 profile/avatar", "keys.openpgp.org", "GitHub (only for its no-reply addresses)"],
     input: {
       type: "object",
       required: ["email"],
@@ -156,7 +156,7 @@ export const COMMAND_INPUT_SCHEMAS: Record<LookupKind | "auto", Record<string, u
   },
   vin: {
     command: "open-lookup vin <17-char-vin>",
-    sources: ["Local ISO 3779 check-digit validation", "NHTSA vPIC DecodeVinValuesExtended", "NHTSA Recalls API", "NHTSA Complaints API"],
+    sources: ["Local ISO 3779 check-digit validation", "NHTSA vPIC DecodeVinValuesExtended", "NHTSA model names for the make and year", "NHTSA Recalls API", "NHTSA Complaints API"],
     input: {
       type: "object",
       required: ["vin"],
@@ -172,14 +172,14 @@ export const COMMAND_INPUT_SCHEMAS: Record<LookupKind | "auto", Record<string, u
       type: "object",
       required: ["phone"],
       properties: {
-        phone: { type: "string" },
+        phone: { type: "string", description: "Phone number, or a text with several numbers" },
         defaultCountry: { type: "string", description: "Optional ISO 3166-1 alpha-2 country code (e.g. US, GB, DE)" },
       },
     },
   },
   address: {
     command: "open-lookup address <street-or-place>",
-    sources: ["OpenStreetMap Nominatim", "US Census Geocoder (for US places)", "Open-Meteo Elevation", "OpenStreetMap Overpass (nearby land-use/amenities)"],
+    sources: ["OpenStreetMap Nominatim", "US Census Geocoder (for US places)", "Elevation: USGS through OpenTopoData (US places), Open-Meteo elsewhere", "OpenStreetMap Overpass (nearby land-use/amenities)"],
     input: {
       type: "object",
       required: ["address"],
@@ -192,7 +192,7 @@ export const COMMAND_INPUT_SCHEMAS: Record<LookupKind | "auto", Record<string, u
   },
   photo: {
     command: "open-lookup photo <local-file-or-url>",
-    sources: ["Local SHA-256 + format/dimension parser", "Local EXIF/IPTC/XMP/GPS (exifr)", "Local PNG text chunks (AI generation metadata)", "Local C2PA JUMBF detector"],
+    sources: ["Local SHA-256 + format/dimension parser", "Local EXIF/IPTC/XMP/GPS (exifr)", "Local AI generation labels (XMP, Exif, PNG text)", "Local C2PA Content Credentials reader (not verified)"],
     input: {
       type: "object",
       required: ["target"],

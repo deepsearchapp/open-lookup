@@ -85,7 +85,7 @@ export interface LookupResult<TData = Record<string, unknown>> {
 }
 
 export interface LookupOptions {
-  /** Per-request timeout in milliseconds (default: 10000). */
+  /** Per-request timeout in milliseconds (default: 10000, and 30000 for NHTSA's long complaint lists). */
   timeoutMs?: number;
   /** Custom fetch implementation (useful for tests or proxies). */
   fetch?: typeof globalThis.fetch;
@@ -137,6 +137,6 @@ export interface AddressLookupOptions extends LookupOptions {
 export interface PhotoLookupOptions extends LookupOptions {
   /** Allow fetching remote http(s) image URLs (default: true). Local paths are always read locally. */
   allowRemote?: boolean;
-  /** Maximum bytes to download for remote images (default: 15 MiB). */
+  /** Maximum bytes to download for remote images (default: 50 MiB). A larger image gives an error. */
   maxBytes?: number;
 }

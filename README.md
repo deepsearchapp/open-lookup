@@ -47,12 +47,12 @@ npx -y github:deepsearchapp/open-lookup photo ./image.jpg --json
 | Command / MCP tool | Public sources & local engines | Key design guardrail |
 | --- | --- | --- |
 | `company` / `lookup_company` | SEC EDGAR (`company_tickers` + `submissions`), GLEIF LEI, GitHub Orgs, optional domain RDAP/DNS | Keeps every legal entity & jurisdiction as a separate candidate, starting with a group's parent company |
-| `handle` / `lookup_handle` | GitHub, Hacker News, Bluesky, Reddit, npm, PyPI, Hugging Face, ORCID, Keybase | Never merges matching usernames; surfaces verified `crossLinkHints` separately |
+| `handle` / `lookup_handle` | GitHub, Hacker News, Bluesky, Reddit, npm, PyPI, Hugging Face, ORCID, Keybase | Never merges matching usernames; `crossLinkHints` shows which profiles link to each other or are proven with a Keybase signature |
 | `domain` / `lookup_domain` | RDAP (`rdap.org`), live DNS (`A/AAAA/MX/NS/TXT/SPF/DMARC/CAA`), `crt.sh` CT logs, `robots.txt`/`llms.txt`/`security.txt`, page metadata | Distinguishes infrastructure configuration from corporate affiliation |
 | `email` / `lookup_email` | RFC syntax, role/disposable classification, domain MX/SPF/DMARC, Gravatar SHA-256, `keys.openpgp.org` | Never queries breach databases or private inbox providers |
-| `vin` / `lookup_vin` | Local ISO 3779 check-digit math + NHTSA vPIC decode + NHTSA Recalls + NHTSA Complaints | Notes that zero recalls never proves a clean title or accident history |
+| `vin` / `lookup_vin` | Local ISO 3779 check-digit math + NHTSA vPIC decode + NHTSA Recalls + NHTSA Complaints, under the model names NHTSA files them by | Notes that zero recalls never proves a clean title or accident history |
 | `phone` / `lookup_phone` | 100% local `libphonenumber-js/max` (E.164, country, line type, toll-free/VoIP, NANPA `555-01XX` fictional range check) | Zero network calls; never leaks numbers to third parties |
-| `address` / `lookup_address` | OSM Nominatim, US Census Geocoder, Open-Meteo Elevation, OSM Overpass nearby context | Strictly place & geography facts only — never returns resident names |
+| `address` / `lookup_address` | OSM Nominatim, US Census Geocoder, elevation (USGS via OpenTopoData in the US, Open-Meteo elsewhere), OSM Overpass nearby context | Strictly place & geography facts only — never returns resident names |
 | `photo` / `lookup_photo` | Local SHA-256, format/dimensions, `exifr` (EXIF/IPTC/XMP/GPS), PNG text chunks (AI generation hints), C2PA JUMBF marker detection | Local files stay on disk (`uploadedAnywhere: false`); flags GPS privacy risks |
 | `auto` / `lookup_auto` | Classifies local photo, image URL, email, `@handle`, VIN, phone, domain, address, or company and routes automatically | Reports detection confidence and reasoning on stderr |
 
@@ -109,7 +109,7 @@ The skill also works directly from a checkout with Node 20.9+ and no dependencie
 printf '%s' 'Final notice! Pay the delivery fee at https://bit.ly/example' | node skills/scam-check/scripts/check.mjs text
 ```
 
-The local helper flags English message patterns and shows the host without opening the link. It cannot authenticate a sender or rule out fraud. Only the optional `domain` mode uses the network. It looks up the registry through IANA and sends the bare domain to that registry. Redact sensitive material before sharing it with an agent.
+The local helper flags English message patterns and shows the host without opening the link. For an email saved as `.eml`, use `email < message.eml` instead. It decodes the message, finds the links behind its buttons and repeats the sender check recorded by the mail server. The helper cannot authenticate a sender or rule out fraud. Only the optional `domain` mode uses the network. It looks up the registry through IANA and sends the bare domain to that registry. Redact sensitive material before sharing it with an agent.
 
 Or install manually (replace `~/.claude/skills` with `~/.codex/skills`, `~/.cursor/skills`, or `~/.agents/skills`):
 
