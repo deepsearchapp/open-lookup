@@ -73,6 +73,65 @@ describe("registration data of a domain", () => {
     assert.equal(await registrar({ handle: "1390" }), null);
   });
 
+  it("names the organization that registered it", async (t) => {
+    const card = (fields: Record<string, unknown>) => ["vcard", Object.entries(fields).map(([key, value]) => [key, {}, "text", value])];
+    const registrant = async (entity: object) => {
+      const record = { ldhName: "acme.example", events: [registered], entities: [{ roles: ["registrant"], ...entity }] };
+      const net = registries(t, { "https://rdap.registry.example/v1/domain/acme.example": record });
+      return (await lookupDomain("acme.example", net)).data.rdap?.registrant;
+    };
+    for (const [name, entity] of [
+      ["Acme Private Limited", { vcardArray: card({ fn: "Jane Doe", org: "Acme  Private Limited " }) }],
+      ["Acme & Sons", { vcardArray: card({ fn: "", org: ["Acme &amp; Sons", "IT"] }) }],
+      ["Pizzeria Acme", { vcardArray: card({ kind: "org", fn: "Pizzeria Acme" }) }],
+      ["Mairie d'Acme", { vcardArray: card({ fn: "Mairie d'Acme" }), remarks: [{ type: "contact type", description: ["ORGANIZATION"] }] }],
+      ["Acme Broadcasting", { jscontact_card: { kind: "org", organizations: { org: { name: "Acme Broadcasting" } } } }],
+      ["Acme Inc.", { vcardArray: card({ kind: "individual", fn: "Acme Inc." }) }],
+      ["Acme S/A", { vcardArray: card({ kind: "org", fn: "Acme S/A" }), handle: "01234567000189", legalRepresentative: "Acme S/A" }],
+    ] as const) {
+      assert.equal(await registrant(entity), name);
+    }
+    for (const entity of [
+      { vcardArray: card({ kind: "individual", fn: "Jane Doe" }) },
+      { vcardArray: card({ fn: "João Sá" }) },
+      { vcardArray: card({ kind: "org", fn: "Jane Doe" }), legalRepresentative: "Jane Doe" },
+      ...["REDACTED FOR PRIVACY", "Domains By Proxy, LLC", "Privacy service provided by Withheld for Privacy ehf", "Domain Administrator", "N/A"].map(
+        (org) => ({ vcardArray: card({ fn: org, org }) }),
+      ),
+      {},
+    ]) {
+      assert.equal(await registrant(entity), null, JSON.stringify(entity));
+    }
+  });
+
+  it("asks the registrar for the organization if the registry doesn't name it", async (t) => {
+    const registry = "https://rdap.registry.example/v1/domain/acme.example";
+    const registrar = "https://rdap.registrar.example/domain/ACME.EXAMPLE";
+    const links = [
+      { rel: "self", href: registry },
+      { rel: "related", href: registrar },
+    ];
+    const named = {
+      entities: [{ roles: ["registrant"], vcardArray: ["vcard", [["org", {}, "text", "Acme Holding AG"]]] }],
+      notices: [{ title: "Terms of Use", links: [{ href: "https://registrar.example/terms" }] }],
+    };
+    const record = { ldhName: "acme.example", events: [registered], links };
+
+    const net = registries(t, { [registry]: record, [registrar]: named });
+    const res = await lookupDomain("acme.example", net);
+    assert.equal(res.summary, "acme.example: registered by Acme Holding AG, created 2001-02-03, 1 A record(s).");
+    assert.equal(res.evidence.find(({ source }) => source === "registrar")?.url, registrar);
+    assert.ok(res.unknowns.includes("The registrar has terms for using this registration data: https://registrar.example/terms"));
+
+    const silent = await lookupDomain("acme.example", registries(t, { [registry]: record }));
+    assert.equal(silent.summary, "acme.example: created 2001-02-03, 1 A record(s).");
+    assert.deepEqual(silent.meta.sourcesFailed.filter(({ source }) => source === "registrar"), [{ source: "registrar", error: "HTTP 404" }]);
+
+    const known = registries(t, { [registry]: { ...record, entities: named.entities } });
+    assert.equal((await lookupDomain("acme.example", known)).data.rdap?.registrant, "Acme Holding AG");
+    assert.deepEqual(known.asked().map(({ url }) => url), [registry]);
+  });
+
   it("prefers the server on the list", async (t) => {
     const net = registries(t, { "https://rdap.listed.example/domain/acme.sh": { ldhName: "acme.sh" } });
     assert.equal((await lookupDomain("acme.sh", net)).data.rdap?.ldhName, "acme.sh");
