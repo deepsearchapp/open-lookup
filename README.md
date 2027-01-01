@@ -52,7 +52,7 @@ npx -y github:deepsearchapp/open-lookup photo ./image.jpg --json
 | `email` / `lookup_email` | RFC syntax, role/disposable classification, domain MX/SPF/DMARC, Gravatar SHA-256, `keys.openpgp.org` | Never queries breach databases or private inbox providers |
 | `vin` / `lookup_vin` | Local ISO 3779 check-digit math + NHTSA vPIC decode + NHTSA Recalls + NHTSA Complaints, under the model names NHTSA files them by | Notes that zero recalls never proves a clean title or accident history |
 | `phone` / `lookup_phone` | 100% local `libphonenumber-js/max` (E.164, country, line type, toll-free/VoIP, NANPA `555-01XX` fictional range check) | Zero network calls; never leaks numbers to third parties |
-| `address` / `lookup_address` | OSM Nominatim, US Census Geocoder, Open-Meteo Elevation, OSM Overpass nearby context | Strictly place & geography facts only — never returns resident names |
+| `address` / `lookup_address` | OSM Nominatim, US Census Geocoder, elevation (USGS via OpenTopoData in the US, Open-Meteo elsewhere), OSM Overpass nearby context | Strictly place & geography facts only — never returns resident names |
 | `photo` / `lookup_photo` | Local SHA-256, format/dimensions, `exifr` (EXIF/IPTC/XMP/GPS), PNG text chunks (AI generation hints), C2PA JUMBF marker detection | Local files stay on disk (`uploadedAnywhere: false`); flags GPS privacy risks |
 | `auto` / `lookup_auto` | Classifies local photo, image URL, email, `@handle`, VIN, phone, domain, address, or company and routes automatically | Reports detection confidence and reasoning on stderr |
 

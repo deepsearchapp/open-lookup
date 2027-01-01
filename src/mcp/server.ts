@@ -172,7 +172,7 @@ export function createOpenLookupMcpServer(): McpServer {
     {
       title: "Lookup Address / Place (Place-Only Context)",
       description:
-        "Build a place & geography profile using OpenStreetMap Nominatim, US Census Geocoder, Open-Meteo Elevation, and nearby OSM Overpass features. Strictly place-only: never searches or returns resident names.",
+        "Build a place & geography profile using OpenStreetMap Nominatim, US Census Geocoder, elevation (USGS in the US, Open-Meteo elsewhere), and nearby OSM Overpass features. Strictly place-only: never searches or returns resident names.",
       inputSchema: {
         address: z.string().min(2).describe("Street address, city, or landmark."),
         includeNearby: z.boolean().optional().describe("Query nearby OSM amenities/transit (default true)."),
