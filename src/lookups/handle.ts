@@ -1,4 +1,4 @@
-import { accountAt, addressesIn, type ProfileLink } from "../core/account-links.js";
+import { accountAt, accountBehind, addressesIn, isSameAccount, type LinkedAccount, type ProfileLink } from "../core/account-links.js";
 import { buildEscalationHint, EvidenceCollector, capEvidence } from "../core/evidence.js";
 import { errorMessage, fetchJson, fetchText, nowIso, receiptFromHttp } from "../core/http.js";
 import {
@@ -66,7 +66,8 @@ export async function lookupHandle(
 ): Promise<LookupResult<HandleLookupData>> {
   const startedAt = Date.now();
   const collector = new EvidenceCollector();
-  const normalized = rawHandle.trim().replace(/^@+/, "");
+  const link = accountBehind(rawHandle);
+  const normalized = link?.account ?? rawHandle.trim().replace(/^@+/, "");
   const requested: readonly HandlePlatform[] =
     options.platforms && options.platforms.length > 0 ? options.platforms : ALL_HANDLE_PLATFORMS;
   const platforms = requested.filter((platform) => platform !== "orcid" || ORCID_ID.test(normalized));
@@ -111,6 +112,8 @@ export async function lookupHandle(
   );
 
   const found = hits.filter((hit): hit is PlatformProfileHit => Boolean(hit && hit.exists));
+  const linked = link ? found.filter((profile) => belongsTo(profile, link)) : [];
+  found.sort((a, b) => Number(linked.includes(b)) - Number(linked.includes(a)));
 
   markListedLinks(found);
   const crossLinkHints = [...directHints(found), ...sharedLinkHints(found)];
@@ -156,7 +159,9 @@ export async function lookupHandle(
       ? `Found ${found.length} distinct public profile(s) for "${normalized}" across ${checked.length} platform(s): ${found.map((f) => f.platform).join(", ")}.${summarizeHints(crossLinkHints)}`
       : checked.length > 0
         ? `No public profiles found for "${normalized}" across ${checked.length} checked platform(s).`
-        : `Could not check "${normalized}" on any platform.`) + collector.notChecked(sources);
+        : `Could not check "${normalized}" on any platform.`) +
+    (link ? aboutLink(link, linked, checked) : "") +
+    collector.notChecked(sources);
 
   return capEvidence({
     schemaVersion: SCHEMA_VERSION,
@@ -595,6 +600,18 @@ function linksTo(urls: Array<string | null | undefined>, proven = false): Profil
 }
 
 const nameOf = ({ platform, handle }: PlatformProfileHit) => `${platform} @${handle}`;
+
+/** Whether a profile is the one that a link leads to, or links back to it from another site. */
+function belongsTo(profile: PlatformProfileHit, { platform, address }: LinkedAccount): boolean {
+  return platform ? profile.platform === platform : profile.links.some(({ url }) => isSameAccount(url, address));
+}
+
+/** What the answer says about the link that was looked up. */
+function aboutLink({ platform, address }: LinkedAccount, linked: PlatformProfileHit[], checked: HandlePlatform[]): string {
+  if (platform) return linked.length === 0 && checked.includes(platform) ? ` There is no account at ${address}.` : "";
+  const names = linked.map(nameOf).join(" and ");
+  return ` ${address} itself is not checked, ${names ? `but ${names} link${linked.length === 1 ? "s" : ""} to it` : "and no profile found links to it"}.`;
+}
 
 /** Compares every link to an account with the profile found on that platform. */
 function markListedLinks(profiles: PlatformProfileHit[]): void {

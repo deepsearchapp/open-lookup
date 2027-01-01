@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { isIP } from "node:net";
 import type { LookupKind } from "../types.js";
+import { accountBehind, shortAddress } from "./account-links.js";
 import { isDomainName, normalizeDomain } from "./domain-name.js";
 import { isCoordinates, isStreetAddress } from "./street-address.js";
 
@@ -35,7 +36,16 @@ export function detectLookupKind(rawInput: string): DetectionResult {
     }
   }
 
-  // 2. Remote image URL
+  // 2. Link to an account, an image or another web page
+  const account = accountBehind(trimmed);
+  if (account && !IMAGE_EXT_REGEX.test(shortAddress(trimmed))) {
+    return {
+      kind: "handle",
+      normalized: account.address,
+      confidence: 0.94,
+      reason: `Input is a link to the account "${account.account}".`,
+    };
+  }
   if (/^https?:\/\//i.test(trimmed)) {
     try {
       const parsed = new URL(trimmed);

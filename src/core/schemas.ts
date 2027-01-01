@@ -121,7 +121,7 @@ export const COMMAND_INPUT_SCHEMAS: Record<LookupKind | "auto", Record<string, u
       type: "object",
       required: ["handle"],
       properties: {
-        handle: { type: "string", description: "Username/handle (with or without leading @)" },
+        handle: { type: "string", description: "Username/handle (with or without leading @), or a link to a profile, repository or post" },
         platforms: {
           type: "array",
           items: {
