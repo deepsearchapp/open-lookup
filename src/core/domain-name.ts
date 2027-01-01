@@ -29,7 +29,12 @@ export function registeredNames(domain: string): string[] {
   return names.length > 1 && /^(?:com?|org|net|gov|edu|ac)\.[a-z]{2}$/.test(names[0]!) ? names.slice(1) : names;
 }
 
+/** Common endings that domains share besides the ones above, such as gouv.fr, or.jp and bank.in. */
+const SHARED_ENDING =
+  /^(?:(?:ad|ed|go|gob|gouv|govt|gr|gub|gv|in|jus|lg|mil|my|ne|nhs|or|sch)\.[a-z]{2}|(?:bank|nic|res)\.in)$/;
+
 /** The name in a domain: "stripe" for "docs.stripe.com". */
 export function nameInDomain(domain: string): string {
-  return domainToUnicode(registeredNames(domain)[0]!.split(".")[0]!);
+  const [name, longer] = registeredNames(domain);
+  return domainToUnicode((longer && SHARED_ENDING.test(name!) ? longer : name!).split(".")[0]!);
 }

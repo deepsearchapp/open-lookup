@@ -7,6 +7,7 @@ const LIST = {
   services: [
     [["example", "test"], ["https://rdap.registry.example/v1/"]],
     [["sh"], ["https://rdap.listed.example/"]],
+    [["fr", "kr"], ["https://rdap.country.example/"]],
   ],
 };
 
@@ -82,6 +83,42 @@ describe("registration data of a domain", () => {
     const res = await lookupDomain("acme.invalid", net);
     assert.match(res.summary, /Not checked: rdap \(no RDAP service for \.invalid\)\.$/);
     assert.deepEqual(net.asked(), []);
+  });
+
+  it("is that of the domain itself if the registry also has a record of a shared ending", async (t) => {
+    const net = registries(t, {
+      "https://rdap.country.example/domain/gouv.fr": { ldhName: "gouv.fr", events: [{ ...registered, eventDate: "1995-01-01" }] },
+      "https://rdap.country.example/domain/acme.gouv.fr": { ldhName: "acme.gouv.fr", events: [registered] },
+    });
+    for (const [domain, summary] of [
+      ["acme.gouv.fr", "acme.gouv.fr: created 2001-02-03, 1 A record(s)."],
+      ["www2.acme.gouv.fr", "www2.acme.gouv.fr: part of acme.gouv.fr, created 2001-02-03, 1 A record(s)."],
+      ["other.gouv.fr", "other.gouv.fr: part of gouv.fr, created 1995-01-01, 1 A record(s)."],
+    ] as const) {
+      assert.equal((await lookupDomain(domain, net)).summary, summary);
+    }
+  });
+
+  it("is found if the registry rejects a shared ending", async (t) => {
+    const net = registries(t, { "https://rdap.country.example/domain/acme.go.kr": { ldhName: "acme.go.kr", events: [registered] } });
+    const fetch: typeof net.fetch = async (input, init) =>
+      String(input).endsWith("/go.kr") ? Response.json({ errorCode: 400 }, { status: 400 }) : net.fetch(input, init);
+    assert.equal((await lookupDomain("acme.go.kr", { fetch })).data.rdap?.createdAt, "2001-02-03");
+  });
+
+  it("stays that of the main domain if the registry has nothing better", async (t) => {
+    const net = registries(t, { "https://rdap.country.example/domain/acme.fr": { ldhName: "acme.fr", events: [registered] } });
+    const answers: Record<string, () => Response> = {
+      "not registered": () => Response.json({ ldhName: "shop.acme.fr", notices: [{ title: "Premium String - Not Registered" }] }),
+      "too many requests": () => new Response("", { status: 429 }),
+      "no connection": () => {
+        throw new Error("fetch failed");
+      },
+    };
+    for (const [reason, answer] of Object.entries(answers)) {
+      const fetch: typeof net.fetch = async (input, init) => (String(input).endsWith("/shop.acme.fr") ? answer() : net.fetch(input, init));
+      assert.match((await lookupDomain("shop.acme.fr", { fetch })).summary, /: part of acme\.fr, created 2001-02-03,/, reason);
+    }
   });
 
   it("comes with the registry's terms", async (t) => {

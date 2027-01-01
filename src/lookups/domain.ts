@@ -274,7 +274,13 @@ async function queryRdap(
       fetchJson<RdapResponse>(`${server}domain/${encodeURIComponent(name)}`, { ...options, headers });
     const [name, longer] = registeredNames(domain);
     let res = await query(name!);
-    if (res.status === 404 && longer) res = await query(longer);
+    if (longer && (res.status === 400 || res.status === 404)) {
+      res = await query(longer);
+    } else if (longer && res.ok && ending.length === 2) {
+      // Countries' registries also have records of endings that many domains share, such as gouv.fr.
+      const own = await query(longer).catch(() => null);
+      if (own?.data?.events?.length) res = own;
+    }
     if (!res.ok || !res.data) {
       if (res.text.includes("No RDAP service")) {
         // rdap.org's own 404 for a TLD like .it or .se. It says nothing about the domain.
