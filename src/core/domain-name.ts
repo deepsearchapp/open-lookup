@@ -22,6 +22,15 @@ export function isDomainName(name: string): boolean {
   return /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,}|xn--[a-z0-9-]+)$/.test(name);
 }
 
+const COUNTRIES = new Intl.DisplayNames(["en"], { type: "region" });
+
+/** Whether a text is a name such as E.ON, J.Crew or Dr.Oetker: initials, a capital and no common ending. */
+export function isNameWithInitials(text: string): boolean {
+  const ending = /^(?:\p{L}{1,2}\.)+(\p{Lu}[\p{L}\p{N}-]*)$/u.exec(text.trim())?.[1]?.toUpperCase();
+  if (!ending) return false;
+  return /^[A-Z]{2}$/.test(ending) ? COUNTRIES.of(ending) === ending : !/^(?:APP|BIZ|COM|DEV|INFO|NET|ONLINE|ORG|SHOP|STORE|XYZ)$/.test(ending);
+}
+
 /** The names a registry can know a domain by, shortest first: "stripe.com" for "docs.stripe.com". */
 export function registeredNames(domain: string): string[] {
   const labels = domain.split(".");

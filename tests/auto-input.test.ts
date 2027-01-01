@@ -35,7 +35,13 @@ const EXAMPLES = {
     "CIK: 0000320193",
     "KVK 80522815",
     "1-800-FLOWERS",
+    "E.ON",
+    "J.Crew",
+    "s.Oliver",
+    "L.L.Bean",
+    "Dr.Oetker",
   ],
+  domain: ["stripe.com", "Booking.com", "T.Co", "X.Com", "C3.ai"],
   email: [
     "Jane Doe <jane@firm.example>",
     "E-mail: jane@firm.example.",
