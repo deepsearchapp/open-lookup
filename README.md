@@ -162,6 +162,8 @@ export DEEPSEARCH_API_KEY="dsk_..."
 open-lookup email "someone@example.com" --deep --json
 ```
 
+The free lookup runs first, and DeepSearch's answer comes as an addition under `deepsearch`. If DeepSearch can't answer, for example because the key is missing, you keep the free result. A warning then says why, and the exit code is 1. Input that the free lookup rejects as invalid isn't sent to DeepSearch.
+
 You can also connect DeepSearch's hosted OAuth 2.1 MCP server directly at `https://deepsearch.app/api/mcp` ([docs](https://deepsearch.app/ai/mcp)).
 
 ## Responsible use & limits

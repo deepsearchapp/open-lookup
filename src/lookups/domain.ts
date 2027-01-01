@@ -4,7 +4,7 @@ import { isDomainName, normalizeDomain, registeredNames } from "../core/domain-n
 import { inferMailProvider } from "../core/mail-providers.js";
 import { buildEscalationHint, EvidenceCollector, capEvidence } from "../core/evidence.js";
 import { readPage } from "../core/html.js";
-import { errorMessage, fetchBytes, fetchJson, fetchText, nowIso, receiptFromHttp, type FetchBytesResult, type FetchTextResult } from "../core/http.js";
+import { errorMessage, failureReason, fetchBytes, fetchJson, fetchText, nowIso, receiptFromHttp, type FetchBytesResult, type FetchTextResult } from "../core/http.js";
 import {
   SCHEMA_VERSION,
   type CandidateIdentity,
@@ -593,12 +593,6 @@ async function fetchHomePage(
     if (!page) throw error;
     return { page, missed: failureReason(error) };
   }
-}
-
-/** Node says only "fetch failed" and keeps the reason, such as CERT_HAS_EXPIRED, in the cause. */
-function failureReason(error: unknown): string {
-  const cause = error instanceof Error ? (error.cause as { code?: string; message?: string } | undefined) : undefined;
-  return cause?.code || cause?.message || errorMessage(error);
 }
 
 /** The host that a page is on, if it is neither the domain nor a part or parent of it. */

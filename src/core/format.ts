@@ -93,11 +93,11 @@ export function formatMarkdown(result: LookupResult<unknown>): string {
     lines.push("## DeepSearch Escalation Result");
     lines.push("");
     lines.push(
-      `- Operation: \`${result.deepsearch.operation}\` · Sandbox: \`${String(result.deepsearch.sandbox)}\` · Request ID: \`${result.deepsearch.requestId ?? "n/a"}\``,
+      `- Operation: \`${result.deepsearch.operation}\` · Query: \`${result.deepsearch.query}\` · Sandbox: \`${String(result.deepsearch.sandbox)}\` · Request ID: \`${result.deepsearch.requestId ?? "n/a"}\``,
     );
     lines.push("");
     lines.push("```json");
-    lines.push(JSON.stringify(result.deepsearch.result, null, 2).slice(0, 4000));
+    lines.push(JSON.stringify(withoutEvents(result.deepsearch.result), null, 2));
     lines.push("```");
   } else if (result.escalation) {
     lines.push("");
@@ -118,6 +118,13 @@ export function formatMarkdown(result: LookupResult<unknown>): string {
   }
 
   return lines.join("\n") + "\n";
+}
+
+/** The API repeats its whole answer as the list of events that led to it. */
+function withoutEvents(answer: unknown): unknown {
+  if (!answer || typeof answer !== "object" || Array.isArray(answer)) return answer;
+  const { events: _, ...rest } = answer as Record<string, unknown>;
+  return rest;
 }
 
 function extractReadableFacts(data: unknown): Array<[string, string]> {

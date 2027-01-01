@@ -241,10 +241,15 @@ async function readBoundedBytes(res: Response, maxBytes: number): Promise<{ byte
 }
 
 export function errorMessage(error: unknown): string {
-  if (error instanceof Error) {
-    return error.message;
-  }
-  return String(error);
+  if (!(error instanceof Error)) return String(error);
+  const reason = failureReason(error);
+  return reason === error.message ? reason : `${error.message} (${reason})`;
+}
+
+/** Node says only "fetch failed" and keeps the reason, such as CERT_HAS_EXPIRED, in the cause. */
+export function failureReason(error: unknown): string {
+  const cause = error instanceof Error ? (error.cause as { code?: string; message?: string } | undefined) : undefined;
+  return cause?.code || cause?.message || (error instanceof Error ? error.message : String(error));
 }
 
 export function receiptFromHttp(

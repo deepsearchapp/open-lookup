@@ -75,6 +75,11 @@ describe("reading phone numbers", () => {
     assert.match((await lookupPhone("+47 227114202")).summary, /too many digits/);
   });
 
+  it("offers DeepSearch only for a number", async () => {
+    assert.equal((await lookupPhone("+1 415 555 0100")).escalation?.command, 'open-lookup phone "+14155550100" --deep');
+    assert.equal((await lookupPhone("12")).escalation, undefined);
+  });
+
   it("flags the numbers that regulators keep for films and books", async () => {
     const reserved = { "+44 20 7946 0958": "Ofcom", "+44 7700 900123": "Ofcom", "+49 30 23125123": "Bundesnetzagentur", "+33 1 99 00 12 34": "Arcep", "+61 491 570 006": "ACMA" };
     for (const [text, regulator] of Object.entries(reserved)) {

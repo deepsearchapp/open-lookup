@@ -349,7 +349,9 @@ export async function runCli(argv: string[]): Promise<number> {
     }
 
     process.stdout.write(formatLookupResult(result, args.format));
-    return result.status === "error" ? 1 : 0;
+    const unanswered = args.deep && result.meta.sourcesFailed.find(({ source }) => source === "deepsearch");
+    if (unanswered) process.stderr.write(`Error: ${unanswered.error}\n`);
+    return unanswered || result.status === "error" ? 1 : 0;
   } catch (err) {
     process.stderr.write(`Error: ${errorMessage(err)}\n`);
     return 1;

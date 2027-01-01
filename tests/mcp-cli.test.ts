@@ -45,6 +45,18 @@ describe("CLI errors and evidence limits", () => {
     assert.match(await fails("company", "Apple", "--limit"), /Missing value for --limit/);
   });
 
+  it("prints the free result and exits with 1 if DeepSearch can't answer", async () => {
+    const args = [CLI_PATH, "phone", "+1 415 555 0100", "--deep", "--compact"];
+    const env = { ...process.env, DEEPSEARCH_API_KEY: "" };
+    const { code, stdout, stderr } = await execFileAsync(process.execPath, args, { env }).then(
+      ({ stdout, stderr }) => ({ code: 0, stdout, stderr }),
+      (err: { code: number; stdout: string; stderr: string }) => err,
+    );
+    assert.equal(code, 1);
+    assert.match(stderr, /^Error: DeepSearch escalation requires DEEPSEARCH_API_KEY/);
+    assert.equal(JSON.parse(stdout).data.e164, "+14155550100");
+  });
+
   it("cites only the receipts kept by --max-evidence", async () => {
     const args = [CLI_PATH, "phone", "+1 415 555 0100", "--compact"];
     const full = JSON.parse((await execFileAsync(process.execPath, args)).stdout);

@@ -342,7 +342,8 @@ export async function lookupAddress(
     schemaVersion: SCHEMA_VERSION,
     kind: "address",
     query: rawAddress,
-    normalizedQuery: primary?.displayName ?? trimmed,
+    // The name of a whole street would leave out the house number that was asked about.
+    normalizedQuery: primary && !missing ? primary.displayName : trimmed,
     retrievedAt: nowIso(),
     mode: "free-public",
     status,

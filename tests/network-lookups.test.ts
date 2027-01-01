@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
 import { Resolver } from "node:dns/promises";
 import { describe, it, type TestContext } from "node:test";
-import { escalateToDeepSearch } from "../src/deepsearch/client.js";
+import { formatLookupResult } from "../src/core/format.js";
+import { attachDeepSearchEscalation, escalateToDeepSearch } from "../src/deepsearch/client.js";
 import { lookupAddress } from "../src/lookups/address.js";
 import { lookupCompany } from "../src/lookups/company.js";
 import { lookupDomain } from "../src/lookups/domain.js";
 import { lookupEmail } from "../src/lookups/email.js";
 import { lookupHandle } from "../src/lookups/handle.js";
+import { lookupPhone } from "../src/lookups/phone.js";
 import { lookupVin } from "../src/lookups/vin.js";
 
 function jsonResp(body: unknown, status = 200, headers: Record<string, string> = {}): Response {
@@ -576,5 +578,91 @@ describe("escalateToDeepSearch", () => {
       () => escalateToDeepSearch("photo", "/Users/someone/private.jpg", { sandbox: true }),
       /requires a public http\(s\) image URL/,
     );
+  });
+});
+
+describe("attachDeepSearchEscalation", () => {
+  function deepSearch(answer: unknown, status = 200) {
+    const asked: Array<Record<string, unknown>> = [];
+    const fetchMock: typeof fetch = async (_url, init) => {
+      asked.push(JSON.parse(String(init?.body)));
+      return jsonResp(answer, status);
+    };
+    return { asked, options: { apiKey: "dsk_x", fetch: fetchMock } };
+  }
+
+  it("keeps the free result and gives the reason if DeepSearch has no answer", async () => {
+    const free = await lookupPhone("+1 415 555 0100");
+    const refused = await attachDeepSearchEscalation(free, deepSearch({ error: { message: "The key is invalid." } }, 401).options);
+    assert.deepEqual([refused.data, refused.candidates, refused.status, refused.mode], [free.data, free.candidates, "ok", "free-public"]);
+    assert.equal(refused.warnings.at(-1), "DeepSearch gave no answer. The key is invalid.");
+    assert.deepEqual(refused.meta.sourcesFailed, [{ source: "deepsearch", error: "The key is invalid." }]);
+
+    const offline = await attachDeepSearchEscalation(free, {
+      apiKey: "dsk_x",
+      fetch: async () => { throw new TypeError("fetch failed", { cause: { code: "ECONNREFUSED" } }); },
+    });
+    assert.equal(offline.warnings.at(-1), "DeepSearch gave no answer. fetch failed (ECONNREFUSED)");
+  });
+
+  it("counts as one more source in the status", async () => {
+    const answers = deepSearch({ hits: [] }).options;
+    const refuses = deepSearch({}, 503).options;
+    const unmatched = await lookupHandle("nobody", { platforms: ["github"], fetch: async () => jsonResp({}, 404) });
+    assert.equal((await attachDeepSearchEscalation(unmatched, answers)).status, "not_found");
+    assert.equal((await attachDeepSearchEscalation(unmatched, refuses)).status, "partial");
+    const silent = await lookupHandle("nobody", { platforms: ["github"], fetch: async () => jsonResp({}, 503) });
+    assert.equal((await attachDeepSearchEscalation(silent, answers)).status, "partial");
+    assert.equal((await attachDeepSearchEscalation(silent, refuses)).status, "error");
+  });
+
+  it("does not ask about input that the free lookup rejects", async () => {
+    const { asked, options } = deepSearch({});
+    for (const free of [await lookupVin("123"), await lookupPhone("12"), await lookupEmail("nobody"), await lookupDomain("foo")]) {
+      const result = await attachDeepSearchEscalation<unknown>(free, options);
+      assert.deepEqual(result.warnings, [...free.warnings, "DeepSearch was not asked, because the input is invalid."]);
+    }
+    assert.deepEqual(asked, []);
+  });
+
+  it("asks about the house even if OpenStreetMap only knows its street", async () => {
+    const askAbout = async (typed: string, display_name: string, address = {}) => {
+      const place = { display_name, address, lat: "48.86", lon: "2.29", osm_type: "way", osm_id: 1 };
+      const free = await lookupAddress(typed, {
+        includeNearby: false,
+        fetch: async (input) => (String(input).includes("nominatim") ? jsonResp([place]) : jsonResp({}, 404)),
+      });
+      const { asked, options } = deepSearch({ address: {} });
+      const result = await attachDeepSearchEscalation(free, options);
+      assert.equal(result.deepsearch?.query, asked[0]?.address);
+      return result.deepsearch?.query;
+    };
+    const typed = "Ziegelhof 1, 86685 Huisheim";
+    assert.equal(await askAbout(typed, "Ziegelhof, Huisheim, Bayern, 86685, Deutschland"), typed);
+    const tower = "Tour Eiffel, 5, Avenue Anatole France, Paris, 75007, France";
+    assert.equal(await askAbout("Eiffel Tower", tower, { house_number: "5" }), tower);
+  });
+
+  it("says that an answer is incomplete", async () => {
+    const free = await lookupPhone("+1 415 555 0100");
+    const broken = { hits: [], events: [{ type: "status", label: "Scanning" }, { type: "error", message: "A source failed." }] };
+    const failed = await attachDeepSearchEscalation(free, deepSearch(broken).options);
+    assert.equal(failed.warnings.at(-1), "DeepSearch's answer is incomplete. A source failed.");
+    assert.deepEqual(failed.meta.sourcesFailed, [{ source: "deepsearch", error: "A source failed." }]);
+    assert.deepEqual(failed.deepsearch?.result, broken);
+
+    const partial = { hits: [], events: [], status: "partial", warning: "Two sources are missing." };
+    const shortened = await attachDeepSearchEscalation(free, deepSearch(partial).options);
+    assert.equal(shortened.warnings.at(-1), "DeepSearch's answer is incomplete. Two sources are missing.");
+    assert.deepEqual(shortened.meta.sourcesFailed, []);
+  });
+
+  it("is shown whole in Markdown, without the events that repeat it", async () => {
+    const places = Array.from({ length: 200 }, (_, index) => ({ name: `Place ${index}`, category: "Restaurant" }));
+    const answer = { address: { places }, events: [{ type: "address_section", key: "places", data: places }] };
+    const result = await attachDeepSearchEscalation(await lookupPhone("+1 415 555 0100"), deepSearch(answer).options);
+    const shown = formatLookupResult(result, "markdown").match(/```json\n([^]*?)\n```/)?.[1];
+    assert.deepEqual(JSON.parse(shown ?? ""), { address: { places } });
+    assert.deepEqual(JSON.parse(formatLookupResult(result, "json")).deepsearch.result, answer);
   });
 });
