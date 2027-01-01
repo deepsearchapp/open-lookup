@@ -67,8 +67,8 @@ describe("links between profiles with the same username", () => {
     assert.deepEqual(hints, []);
     assert.deepEqual(links.github, [{ url: "https://bsky.app/profile/ada.example", proven: false, listed: false }]);
     assert.deepEqual(res.warnings, [
-      "The owner of github @ada says that https://bsky.app/profile/ada.example is theirs, so bluesky @ada.bsky.social may belong to someone else.",
-      "The owner of keybase @ada proved with a signature that https://github.com/ada-lovelace is theirs, so github @ada may belong to someone else.",
+      "The owner of github @ada says that https://bsky.app/profile/ada.example is theirs, so github @ada and bluesky @ada.bsky.social may belong to two different people.",
+      "The owner of keybase @ada proved with a signature that https://github.com/ada-lovelace is theirs, so keybase @ada and github @ada may belong to two different people.",
     ]);
   });
 
@@ -152,6 +152,13 @@ describe("links between profiles with the same username", () => {
     const { res, requests } = await lookUp({ hackernews: "" }, "_ada_");
     assert.equal(res.status, "ok");
     assert.ok(requests.some((url) => url.includes("/user/_ada_.json")));
+  });
+
+  it("counts Hacker News as checked for a name that can't exist there", async () => {
+    const fetch: typeof globalThis.fetch = async () => new Response('{"error":"Invalid path: Invalid token in path"}', { status: 400 });
+    const res = await lookupHandle("ada.example", { platforms: ["hackernews"], fetch });
+    assert.equal(res.status, "not_found");
+    assert.deepEqual(res.data.platformsChecked, ["hackernews"]);
   });
 
   it("finds organizations on Hugging Face", async () => {

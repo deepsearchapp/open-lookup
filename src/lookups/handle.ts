@@ -258,6 +258,11 @@ async function queryPlatform(
           created?: number;
           about?: string;
         }>(`https://hacker-news.firebaseio.com/v0/user/${encodeURIComponent(handle)}.json`, options);
+        // The API refuses names with a dot, which Hacker News doesn't allow.
+        if (res.status === 400) {
+          collector.recordSuccess(source);
+          return null;
+        }
         if (!res.ok) {
           collector.recordFailure(source, `HTTP ${res.status}`);
           return null;
@@ -692,7 +697,7 @@ function sharedLinkHints(profiles: PlatformProfileHit[]): CrossLinkHint[] {
         sharedAccount: null,
         sharedDomain,
         platforms,
-        note: `${list(platforms)} link to ${sharedDomain} (strong correlation signal; verify domain ownership before merging).`,
+        note: `${list(platforms)} link to ${sharedDomain}. Anyone can link to a website, so look for a second signal.`,
       });
     }
   }
@@ -724,7 +729,7 @@ function otherAccountWarnings(profiles: PlatformProfileHit[]): string[] {
         const links = profile.links.filter(({ url }) => accountAt(url)?.platform === other.platform && other !== profile);
         if (links.length === 0 || links.some(({ listed }) => listed)) return [];
         const { url, proven } = links[0]!;
-        return [`The owner of ${nameOf(profile)} ${proven ? "proved with a signature that" : "says that"} ${url} is theirs, so ${nameOf(other)} may belong to someone else.`];
+        return [`The owner of ${nameOf(profile)} ${proven ? "proved with a signature that" : "says that"} ${url} is theirs, so ${nameOf(profile)} and ${nameOf(other)} may belong to two different people.`];
       }),
     );
 }
