@@ -17,12 +17,13 @@ Use this workflow before recommending a vendor, integrating an API, evaluating a
    ```
    Or via MCP: call `lookup_company` and `lookup_domain`.
 2. **List every legal entity separately.** Companies often operate multiple subsidiaries across jurisdictions (for example, US Delaware parent vs. Ireland or UK operating entity). Present each `candidates[]` entry with its exact registry (`SEC EDGAR` CIK or `GLEIF` LEI), jurisdiction, and status. If a warning says that GLEIF has more matches than shown, search for the full legal name before reporting that an entity is missing.
-3. **Check domain and mail hygiene.** From `data.domainSummary` of the company lookup, or from `data` of `lookup_domain`, verify:
+3. **Find out which one is behind the website.** With `--domain`, that company has the signal `Has the name that <domain> gives its owner`. If a warning says that no record has that name, or that the website gives none, the records only share the brand name and can be other companies. Look for the legal name in the website's terms, privacy policy or imprint, and run the lookup again with that name.
+4. **Check domain and mail hygiene.** From `data.domainSummary` of the company lookup, or from `data` of `lookup_domain`, verify:
    - Organization behind the domain: in the website's certificate (`certificateHolder`, checked by the certificate authority) and in the registration (`rdap.registrant`). If it isn't the company you are checking, find out how the two are related, because it can also be a parent company, an agency or a hosting company.
    - Registration age and registrar (`rdap.createdAt`, `rdap.registrar`)
    - Active DNS + mail authentication (`dns.spf`, `dns.dmarc`, `dns.mailProviderHint`)
    - Subdomain footprint (`certificates.subdomainsSample`)
    - Security and agent readiness (`webSignals.hasSecurityTxt`, `webSignals.hasLlmsTxt`)
-4. **State what is missing.** Private startups without SEC filings or an LEI will have empty registry arrays; say that explicitly rather than guessing incorporation details.
-5. **Attach receipts.** Include the exact `evidence[].url` links for SEC filings, GLEIF records, GitHub orgs, and RDAP responses.
-6. **Escalate only if requested.** If the user needs deeper web research on a private company, ask before running `open-lookup company "<name>" --deep` or calling DeepSearch MCP (`https://deepsearch.app/api/mcp`).
+5. **State what is missing.** Private startups without SEC filings or an LEI will have empty registry arrays; say that explicitly rather than guessing incorporation details.
+6. **Attach receipts.** Include the exact `evidence[].url` links for SEC filings, GLEIF records, GitHub orgs, and RDAP responses.
+7. **Escalate only if requested.** If the user needs deeper web research on a private company, ask before running `open-lookup company "<name>" --deep` or calling DeepSearch MCP (`https://deepsearch.app/api/mcp`).

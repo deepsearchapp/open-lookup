@@ -52,7 +52,7 @@ node dist/cli.js --help
 
 | Command / MCP tool | Public sources & local engines | Key design guardrail |
 | --- | --- | --- |
-| `company` / `lookup_company` | SEC EDGAR (`company_tickers` + `submissions`), GLEIF LEI, GitHub Orgs, optional domain RDAP/DNS | Keeps every legal entity & jurisdiction as a separate candidate, starting with a group's parent company |
+| `company` / `lookup_company` | SEC EDGAR (`company_tickers` + `submissions`), GLEIF LEI, GitHub Orgs, optional domain RDAP/DNS | Keeps every legal entity & jurisdiction as a separate candidate, starting with a group's parent company. With `--domain` it marks the company that the website's certificate or registration names, and warns if no record has that name |
 | `handle` / `lookup_handle` | GitHub, Hacker News, Bluesky, Reddit, npm, PyPI, Hugging Face, ORCID, Keybase, by username or by a link such as `github.com/vercel/next.js` | Never merges matching usernames; `crossLinkHints` shows which profiles link to each other or are proven with a Keybase signature |
 | `domain` / `lookup_domain` | RDAP from the registry of each domain, live DNS (`A/AAAA/MX/NS/TXT/SPF/DMARC/CAA`), the organization in the website's certificate, `crt.sh` CT logs, `robots.txt`/`llms.txt`/`security.txt`, page metadata | Distinguishes infrastructure configuration from corporate affiliation |
 | `email` / `lookup_email` | Syntax, role/webmail/alias/disposable classification, misspelled providers, domain MX/SPF/DMARC, Gravatar SHA-256, `keys.openpgp.org`, the GitHub account of a no-reply address | Never queries breach databases or private inbox providers |

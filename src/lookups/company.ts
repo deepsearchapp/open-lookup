@@ -149,33 +149,39 @@ export async function lookupCompany(
 
   // A website often names its owner, and a search for the brand doesn't find that: trendyol.com belongs to DSM Grup.
   const owners = domainSummary ? ownersOf(domainSummary) : [];
-  const ownerAmong = (names: string[]) => owners.find((owner) => names.some((name) => isSameName(name, owner)));
-  const ownerOfFiler = (filer: SecCompanyRecord) => ownerAmong(namesOfFiler(filer));
-  const ownerOfEntity = (entity: GleifEntityRecord) => ownerAmong(namesOfEntity(entity));
-  const isFound = namedFilers.some(ownerOfFiler) || namedEntities.some(ownerOfEntity);
+  const ownerOf = (record: SecCompanyRecord | GleifEntityRecord) =>
+    owners.find((owner) => namesOf(record).some((name) => isSameName(name, owner)));
+  const isOwnerFound = [...namedFilers, ...namedEntities].some(ownerOf);
   const more = await Promise.all(
-    (isFound ? [] : owners).map((owner) =>
+    (isOwnerFound ? [] : owners).map((owner) =>
       Promise.all([querySecEdgar(owner, limit, collector, options), queryGleif(owner, limit, collector, options, [])]),
     ),
   );
-  const ownerNote = `Has the name that ${inferredDomain} gives its owner: `;
-  const ownerSignal = (owner: string | undefined) => (owner ? [ownerNote + owner] : []);
-
   // The owner can be a subsidiary or a new parent company, so a large company with the searched name stays before it.
-  const placeOf = (names: string[], isLarge: boolean) =>
-    owners.length === 0 || (isLarge && names.some((name) => isSameName(name, searchTerm))) ? 0 : ownerAmong(names) ? 1 : 2;
-  const placeOfFiler = (filer: SecCompanyRecord) => (filer.ticker === trimmed ? 0 : placeOf(namesOfFiler(filer), true));
-  const placeOfEntity = (entity: GleifEntityRecord) => placeOf(namesOfEntity(entity), entity.isGroupParent);
-  const ownFilers = more.flatMap(([filers]) => filers.filter(ownerOfFiler));
-  const ownEntities = more.flatMap(([, entities]) => entities.filter(ownerOfEntity));
-  const secFilers = inOrder([...namedFilers, ...ownFilers], placeOfFiler, ({ cik }) => cik).slice(0, limit);
-  const gleifEntities = inOrder([...namedEntities, ...ownEntities], placeOfEntity, ({ lei }) => lei).slice(0, limit);
+  const placeOf = (record: SecCompanyRecord | GleifEntityRecord) => {
+    const isFiler = "cik" in record;
+    const isLarge = isFiler || record.isGroupParent;
+    if (isLarge && namesOf(record).some((name) => isSameName(name, searchTerm))) return 0;
+    if (isFiler && record.ticker === trimmed) return 0;
+    return !ownerOf(record) ? 3 : isLarge ? 1 : 2;
+  };
+  const inOrder = <T extends SecCompanyRecord | GleifEntityRecord>(named: T[], owned: T[]) => {
+    const all = [...new Map([...named, ...owned.filter(ownerOf)].map((record) => [candidateId(record), record])).values()];
+    if (owners.length > 0) all.sort((a, b) => placeOf(a) - placeOf(b));
+    return all.slice(0, limit);
+  };
+  const secFilers = inOrder(namedFilers, more.flatMap(([filers]) => filers));
+  const gleifEntities = inOrder(namedEntities, more.flatMap(([, entities]) => entities));
+  const ownerSignals = (record: SecCompanyRecord | GleifEntityRecord) => {
+    const owner = ownerOf(record);
+    return owner ? [`Has the name that ${inferredDomain} gives its owner: ${owner}`] : [];
+  };
 
   const candidates: CandidateIdentity[] = [];
 
   for (const sec of secFilers) {
     candidates.push({
-      id: `sec:CIK${sec.cik}`,
+      id: candidateId(sec),
       label: `${sec.title} (${sec.ticker} · US SEC CIK ${sec.cik})`,
       kind: "company",
       confidence: 0.94,
@@ -196,7 +202,7 @@ export async function lookupCompany(
         stateOfIncorporation: sec.stateOfIncorporation,
       },
       signals: [
-        ...ownerSignal(ownerOfFiler(sec)),
+        ...ownerSignals(sec),
         `SEC Ticker: ${sec.ticker}`,
         ...(sec.sicDescription ? [`SIC: ${sec.sicDescription}`] : []),
         ...(sec.recentFilings.slice(0, 3).map((f) => `${f.form} filed ${f.filingDate}`)),
@@ -208,7 +214,7 @@ export async function lookupCompany(
 
   for (const ent of gleifEntities) {
     candidates.push({
-      id: `gleif:${ent.lei}`,
+      id: candidateId(ent),
       label: `${ent.legalName}${ent.jurisdiction ? ` (${ent.jurisdiction})` : ""}`,
       kind: "company",
       confidence: 0.91,
@@ -226,7 +232,7 @@ export async function lookupCompany(
         status: ent.status,
       },
       signals: [
-        ...ownerSignal(ownerOfEntity(ent)),
+        ...ownerSignals(ent),
         `GLEIF Legal Entity Identifier: ${ent.lei}`,
         ...(ent.isGroupParent ? ["Parent company of a group"] : []),
         ...(ent.otherNames.length > 0 ? [`Also known as: ${ent.otherNames.slice(0, 3).join("; ")}`] : []),
@@ -270,15 +276,13 @@ export async function lookupCompany(
     });
   }
 
-  const places = new Map<string, number>([
-    ...secFilers.map((filer) => [`sec:CIK${filer.cik}`, placeOfFiler(filer)] as const),
-    ...gleifEntities.map((entity) => [`gleif:${entity.lei}`, placeOfEntity(entity)] as const),
-  ]);
-  candidates.sort((a, b) => (places.get(a.id) ?? 2) - (places.get(b.id) ?? 2));
-
-  if (owners.length > 0) unknowns.push(OWNER_CAUTION);
-  const isOwnerShown = secFilers.some(ownerOfFiler) || gleifEntities.some(ownerOfEntity);
-  if (domainSummary && secFilers.length + gleifEntities.length > 0 && !isOwnerShown) {
+  const records = [...secFilers, ...gleifEntities];
+  if (owners.length > 0) {
+    const places = new Map(records.map((record) => [candidateId(record), placeOf(record)]));
+    candidates.sort((a, b) => (places.get(a.id) ?? 3) - (places.get(b.id) ?? 3));
+    unknowns.push(OWNER_CAUTION);
+  }
+  if (domainSummary && records.length > 0 && !records.some(ownerOf)) {
     warnings.push(
       owners.length > 0
         ? `None of the SEC and GLEIF records has the name that ${inferredDomain} gives its owner: ${owners.join(" or ")}. They can be other companies.`
@@ -361,7 +365,7 @@ interface GleifApiResponse {
   }>;
 }
 
-// "S.A. de C.V." and "Public Limited Company" lose one part after the other.
+// A name can lose several parts one after the other: "Public Limited Company", "GmbH & Co. KG".
 const LEGAL_FORM = new RegExp(
   ` (?:${[
     "com|inc|incorporated|corp|corporation|company|co|llc|l l c|lp|l p|llp|plc|p l c|ltd|limited|unlimited|public|private|pvt|pty|pte",
@@ -394,18 +398,24 @@ function coreName(name: string): string {
   return core;
 }
 
+/** The name as it is written, without its legal form: "Nestlé" for "Nestlé S.A.". */
+function withoutLegalForm(name: string): string {
+  const words = name.split(" ");
+  while (words.length > 1 && coreName(words.slice(0, -1).join(" ")) === coreName(name)) words.pop();
+  return words.join(" ");
+}
+
 /** The SEC adds a state, a country or "ADR" to some names: "Tailored Brands, Inc. / DE". */
 function withoutState(title: string): string {
   return title.replace(/\s*\/\s*[A-Z]{2,3}\s*\/?$/, "");
 }
 
-const namesOfFiler = ({ title }: SecCompanyRecord) => [withoutState(title)];
-const namesOfEntity = ({ legalName, otherNames, formerNames }: GleifEntityRecord) => [legalName, ...otherNames, ...formerNames];
+function namesOf(record: SecCompanyRecord | GleifEntityRecord): string[] {
+  return "cik" in record ? [withoutState(record.title)] : [record.legalName, ...record.otherNames, ...record.formerNames];
+}
 
-/** Each record once, sorted by its place. Records with the same place keep their order. */
-function inOrder<T>(records: T[], placeOf: (record: T) => number, idOf: (record: T) => string): T[] {
-  const unique = [...new Map(records.map((record) => [idOf(record), record])).values()];
-  return unique.sort((a, b) => placeOf(a) - placeOf(b));
+function candidateId(record: SecCompanyRecord | GleifEntityRecord): string {
+  return "cik" in record ? `sec:CIK${record.cik}` : `gleif:${record.lei}`;
 }
 
 /** Whether two names differ only in the legal form, spaces and punctuation: "VusionGroup" and "VUSION GROUP S.A.". */
@@ -421,9 +431,9 @@ function nameFit(name: string, query: string): number {
 }
 
 /** GLEIF finds "J. Crew Group" with "J. Crew", but not with "J.Crew", so initials are searched in both spellings. */
-function spellings(name: string): string {
+function spellings(name: string): string[] {
   const initials = /(?<!\p{L})(\p{L}{1,2})\.\s*(?=\p{L})/gu;
-  return [...new Set([name, name.replace(initials, "$1."), name.replace(initials, "$1. ")])].join(",");
+  return [...new Set([name, name.replace(initials, "$1."), name.replace(initials, "$1. ")])];
 }
 
 async function queryGleif(
@@ -436,8 +446,10 @@ async function queryGleif(
   // In a GLEIF filter these characters mean "or", "not" and ranges.
   const name = query.replace(/[,!<>]|\.{2,}/g, " ").trim();
   if (!name) return [];
-  const read = async (names: string, filter: string, what: string) => {
-    const url = `https://api.gleif.org/api/v1/lei-records?filter[entity.names]=${encodeURIComponent(names)}&${filter}`;
+  // GLEIF only finds names with every word, and "HALMA PUBLIC LIMITED COMPANY" lacks a word of "Halma plc".
+  const shortName = withoutLegalForm(name);
+  const read = async (names: string[], filter: string, what: string) => {
+    const url = `https://api.gleif.org/api/v1/lei-records?filter[entity.names]=${encodeURIComponent(names.join(","))}&${filter}`;
     const res = await fetchJson<GleifApiResponse>(url, {
       ...options,
       headers: { Accept: "application/vnd.api+json" },
@@ -457,18 +469,23 @@ async function queryGleif(
   // Large groups registered early, so the oldest current registrations include them.
   const [main, closest] = await Promise.allSettled([
     read(
-      /[\s.]/.test(name) ? spellings(name) : `${name},${name}.com`,
+      [...new Set([name, shortName])].flatMap((one) => (/[\s.]/.test(one) ? spellings(one) : [one, `${one}.com`])),
       "filter[entity.category]=GENERAL&filter[registration.status]=ISSUED&sort=registration.initialRegistrationDate&page[size]=200",
       "current companies",
     ),
     read(spellings(name), "page[size]=25", "entities"),
   ]);
-  const failure = [main, closest].find((answer) => answer.status === "rejected");
+  const answers = [main, closest];
+  const isFound = answers.some(
+    (answer) => answer.status === "fulfilled" && answer.value.records.some((record) => bestFit(record, (found) => nameFit(found, query)) >= 2.5),
+  );
+  if (shortName !== name && !isFound) answers.push(...(await Promise.allSettled([read(spellings(shortName), "page[size]=25", "entities")])));
+  const failure = answers.find((answer) => answer.status === "rejected");
   if (failure) collector.recordFailure("gleif-lei", errorMessage(failure.reason));
   else collector.recordSuccess("gleif-lei");
 
   const found = new Map<string, GleifEntityRecord>();
-  for (const answer of [main, closest]) {
+  for (const answer of answers) {
     if (answer.status === "rejected") continue;
     for (const record of answer.value.records) if (!found.has(record.lei)) found.set(record.lei, record);
   }
@@ -505,14 +522,15 @@ function toGleifRecord(row: NonNullable<GleifApiResponse["data"]>[number], evide
   };
 }
 
+/** The best fit of a record's names. Other names count a little less than the legal name, and former names less than both. */
+function bestFit({ legalName, otherNames, formerNames }: GleifEntityRecord, fitOf: (name: string) => number): number {
+  return Math.max(fitOf(legalName), ...otherNames.map((name) => fitOf(name) - 0.5), ...formerNames.map((name) => fitOf(name) - 1.5));
+}
+
 /** The main company of a group goes first, unless the query is the full legal name of another one. */
 function scoreGleifRecord(record: GleifEntityRecord, query: string): number {
-  const isFullName = plainName(query) !== coreName(query) && plainName(record.legalName) === plainName(query);
-  const fit = Math.max(
-    isFullName ? 6 : nameFit(record.legalName, query),
-    ...record.otherNames.map((name) => nameFit(name, query) - 0.5),
-    ...record.formerNames.map((name) => nameFit(name, query) - 1.5),
-  );
+  const isFullName = (name: string) => plainName(query) !== coreName(query) && plainName(name) === plainName(query);
+  const fit = bestFit(record, (name) => (isFullName(name) ? 6 : nameFit(name, query)));
   if (fit <= 0) return 0;
   return fit + (record.isGroupParent ? 2 : 0) + (record.status === "ACTIVE" ? 0.5 : 0);
 }

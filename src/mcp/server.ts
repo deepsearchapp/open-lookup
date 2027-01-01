@@ -53,7 +53,7 @@ export function createOpenLookupMcpServer(): McpServer {
         "Look up a company across official keyless public registries (SEC EDGAR, GLEIF LEI, GitHub Organizations, optional Domain RDAP/DNS). Keeps distinct legal entities and jurisdictions separate and attaches verifiable evidence receipts.",
       inputSchema: {
         query: z.string().min(1).describe("Company name, stock ticker, or legal entity name."),
-        domain: z.string().optional().describe("Optional website domain to cross-check via RDAP/DNS."),
+        domain: z.string().optional().describe("Website domain of the company. Marks the record with the name that the website's certificate or registration gives its owner."),
         limit: z.number().int().min(1).max(20).optional().describe("Max candidates per registry (default 5)."),
         deep: z.boolean().optional().describe("Optionally also run DeepSearch entity search if DEEPSEARCH_API_KEY is configured. Counts toward the paid DeepSearch usage of that account, so ask the user first."),
         sandbox: z.boolean().optional().describe("When deep=true, use DeepSearch's unmetered public sandbox fixtures."),
