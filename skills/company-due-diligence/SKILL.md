@@ -9,7 +9,7 @@ Use this workflow before recommending a vendor, integrating an API, evaluating a
 
 ## Procedure
 
-**If the `open-lookup` command is missing** and its MCP tools aren't connected, put `npx -y --allow-remote=root https://github.com/deepsearchapp/open-lookup/releases/download/v0.2.3/open-lookup-0.2.3.tgz` in its place. This needs Node.js 20.9 or newer. The tool isn't on npm, so `npx open-lookup` doesn't work.
+**If the `open-lookup` command is missing** and its MCP tools aren't connected, put `npx -y --allow-remote=root https://github.com/deepsearchapp/open-lookup/releases/download/v0.3.0/open-lookup-0.3.0.tgz` in its place. This needs Node.js 20.9 or newer. The tool isn't on npm, so `npx open-lookup` doesn't work.
 
 1. **Run the keyless company lookup** with the company's domain if known:
    ```bash

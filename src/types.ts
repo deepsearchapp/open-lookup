@@ -1,4 +1,4 @@
-export const PACKAGE_VERSION = "0.2.3";
+export const PACKAGE_VERSION = "0.3.0";
 export const SCHEMA_VERSION = "1.0.0" as const;
 export const DEFAULT_USER_AGENT = `DeepSearch-OpenLookup/${PACKAGE_VERSION} (https://github.com/deepsearchapp/open-lookup; support@deepsearch.app)`;
 export const DEEPSEARCH_MCP_ENDPOINT = "https://deepsearch.app/api/mcp";
