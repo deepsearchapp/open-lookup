@@ -17,7 +17,7 @@ Use `open-lookup` (via CLI or local MCP server) to inspect real public registrie
 
 ## Quick CLI reference
 
-**If the `open-lookup` command is missing** and its MCP tools aren't connected, put `npx -y --allow-remote=root https://github.com/deepsearchapp/open-lookup/releases/download/v0.3.1/open-lookup-0.3.1.tgz` in its place. It downloads this version from the project's GitHub release and needs Node.js 20.9 or newer. npm 12 and later need the flag because the tool isn't in npm's registry, which is also why `npx open-lookup` doesn't work.
+**If the `open-lookup` command is missing** and its MCP tools aren't connected, put `npx -y --allow-remote=root https://github.com/deepsearchapp/open-lookup/releases/download/v0.3.2/open-lookup-0.3.2.tgz` in its place. It downloads this version from the project's GitHub release and needs Node.js 20.9 or newer. npm 12 and later need the flag because the tool isn't in npm's registry, which is also why `npx open-lookup` doesn't work.
 
 Prefer `--compact` (minified JSON) or `--json` when parsing programmatically, and `--md` when presenting a human-readable summary:
 
