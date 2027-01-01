@@ -90,7 +90,7 @@ export async function escalateToDeepSearch(
 
   if (!apiKey) {
     throw new Error(
-      "DeepSearch escalation requires DEEPSEARCH_API_KEY (create one at https://deepsearch.app/api) or pass --sandbox to try unmetered fixtures.",
+      "DeepSearch escalation requires DEEPSEARCH_API_KEY (create one at https://deepsearch.app/api). To try unmetered fixtures without it, pass --sandbox, or sandbox: true in MCP and the library.",
     );
   }
 

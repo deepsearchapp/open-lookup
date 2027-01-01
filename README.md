@@ -60,16 +60,18 @@ npx -y github:deepsearchapp/open-lookup photo ./image.jpg --json
 
 `open-lookup mcp` starts a local stdio Model Context Protocol server exposing all 9 keyless tools (annotated with `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`) plus an explicit `deepsearch_escalate` tool.
 
+The commands below install the built package of a release, so the server starts within a few seconds. With `github:deepsearchapp/open-lookup`, npm compiles the project first. On a slow connection, that can take longer than the 30 seconds that Claude Code and Codex wait for a server. To update, change the version in the address. npm 12 needs `--allow-remote=root` for a package from a web address, and older versions ignore it.
+
 ### Claude Code
 
 ```bash
-claude mcp add open-lookup -- npx -y github:deepsearchapp/open-lookup mcp
+claude mcp add open-lookup -- npx -y --allow-remote=root https://github.com/deepsearchapp/open-lookup/releases/download/v0.2.0/open-lookup-0.2.0.tgz mcp
 ```
 
 ### Codex CLI
 
 ```bash
-codex mcp add open-lookup -- npx -y github:deepsearchapp/open-lookup mcp
+codex mcp add open-lookup -- npx -y --allow-remote=root https://github.com/deepsearchapp/open-lookup/releases/download/v0.2.0/open-lookup-0.2.0.tgz mcp
 ```
 
 ### Cursor (`.cursor/mcp.json`) / Claude Desktop
@@ -79,7 +81,12 @@ codex mcp add open-lookup -- npx -y github:deepsearchapp/open-lookup mcp
   "mcpServers": {
     "open-lookup": {
       "command": "npx",
-      "args": ["-y", "github:deepsearchapp/open-lookup", "mcp"]
+      "args": [
+        "-y",
+        "--allow-remote=root",
+        "https://github.com/deepsearchapp/open-lookup/releases/download/v0.2.0/open-lookup-0.2.0.tgz",
+        "mcp"
+      ]
     }
   }
 }

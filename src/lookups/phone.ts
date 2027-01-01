@@ -174,7 +174,7 @@ export async function lookupPhone(
   if (hasUnknownCountry && main) {
     warnings.push(countryProblem);
   } else if (!main && !trimmed.startsWith("+") && !countryCode) {
-    warnings.push("No '+' country prefix or --country code provided; pass e.g. --country US or include +1.");
+    warnings.push("No '+' prefix and no country. Write the number with its prefix, such as +1, or name the country (--country US, or defaultCountry in MCP and the library).");
   }
   if (numbers.length > 1) {
     warnings.push(`The text holds ${numbers.length} numbers. The data describes ${main!.international}; the candidates list all of them.`);
