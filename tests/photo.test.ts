@@ -283,6 +283,51 @@ describe("photo metadata", () => {
     assert.equal(data.exif.gps?.latitude, 31.5);
   });
 
+  it("finds the location in the video of a motion photo", async () => {
+    const video = (place: string) => Buffer.concat([box("ftyp", "mp42\0\0\0\0isom"), box("moov", box("udta", box("\xa9xyz", "\0\x12\x15\xc7", place)))]);
+    const samsung = video("+48.4565+035.0719/");
+    const stripped = Buffer.concat([jpeg(), samsung]);
+    for (const [bytes, altitude] of [
+      [stripped, null],
+      [heic("mif1heic", tiff(camera), box("mpvd", samsung)), null],
+      [Buffer.concat([jpeg(), video("+48.4565+035.0719-012.5/")]), -12.5],
+    ] as const) {
+      const { data, warnings } = await inspect(bytes);
+      assert.deepEqual(data.exif.gps, { latitude: 48.4565, longitude: 35.0719, altitude });
+      assert.equal(data.hasVideo, true);
+      assert.ok(warnings.some((warning) => /where the photo was taken: near 48\.46, 35\.07\. .*also from the video in it/.test(warning)));
+      assert.ok(warnings.some((warning) => /motion photo/.test(warning)));
+    }
+
+    const both = await inspect(Buffer.concat([exifJpeg(camera, taken, deadSea), samsung]));
+    assert.equal(both.data.exif.gps?.latitude, 31.5);
+    assert.match(both.warnings[0] ?? "", /near 31\.50, 35\.47\. .*also from the video in it/);
+
+    const nowhere = await inspect(Buffer.concat([exifJpeg(camera, taken, deadSea), video("+00.0000+000.0000/")]));
+    assert.match(nowhere.warnings[0] ?? "", /can read the exact coordinates\. Before/);
+    const plain = await inspect(exifJpeg(camera, taken, deadSea));
+    assert.equal(plain.data.hasVideo, false);
+    assert.equal(plain.warnings.length, 1);
+  });
+
+  it("gives exact coordinates only in the data", async () => {
+    const res = await inspect(exifJpeg(camera, taken, deadSea));
+    assert.ok(res.candidates[0]?.signals.includes("GPS: near 31.50, 35.47"));
+    assert.doesNotMatch(JSON.stringify({ ...res, data: null }), /35\.46/);
+    assert.match(JSON.stringify(res.data), /35\.46/);
+  });
+
+  it("names the place that the metadata gives", async () => {
+    const named = await inspect(xmpJpeg('Iptc4xmpCore:Location="Mala Strana" photoshop:City="Praha 1" photoshop:Country="&#x10c;esk&#xe1; republika"'));
+    assert.equal(named.data.exif.place, "Mala Strana, Praha 1, Česká republika");
+    assert.ok(named.candidates[0]?.signals.includes("Place: Mala Strana, Praha 1, Česká republika"));
+    const field = (id: number, text: string) => Buffer.concat([Buffer.from([0x1c, 2, id, 0, text.length]), Buffer.from(text)]);
+    const fields = Buffer.concat([field(90, "Geneva"), field(101, "Switzerland")]);
+    const iptc = jpeg([0xed, Buffer.concat([Buffer.from("Photoshop 3.0\x008BIM\x04\x04\0\0", "latin1"), u32(fields.length), fields])]);
+    assert.equal((await inspect(iptc)).data.exif.place, "Geneva, Switzerland");
+    assert.equal((await inspect(exifJpeg(camera))).data.exif.place, null);
+  });
+
   it("says when metadata could not be read instead of reporting none", async () => {
     const damaged = tiff(camera, taken, deadSea);
     damaged.writeUInt16LE(99, 12);

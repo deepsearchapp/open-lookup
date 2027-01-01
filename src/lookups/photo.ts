@@ -45,12 +45,17 @@ export interface PhotoLookupData {
     modifyDate: string | null;
     artist: string | null;
     copyright: string | null;
+    /** Where the photo was taken, from its own metadata or else from the video of a motion photo. */
     gps: {
       latitude: number;
       longitude: number;
       altitude: number | null;
     } | null;
+    /** The place that the metadata names, such as "Mala Strana, Praha 1, Česká republika". */
+    place: string | null;
   };
+  /** The file of a motion photo also holds a short video, which can have sound. */
+  hasVideo: boolean;
   pngTextChunks: Record<string, string>;
 }
 
@@ -148,7 +153,8 @@ async function readMetadata(file: ImageFile): Promise<
       modifyDate: isoDate(ifd0.ModifyDate, exif.OffsetTime) ?? isoDate(xmp.ModifyDate),
       artist: plainText(ifd0.Artist) ?? xmpText("creator") ?? plainText(iptc.Byline) ?? plainText(text.Author),
       copyright: plainText(ifd0.Copyright) ?? xmpText("rights") ?? plainText(iptc.CopyrightNotice) ?? plainText(text.Copyright),
-      gps: exifPosition(gps) ?? xmpPosition(xmp),
+      gps: exifPosition(gps) ?? xmpPosition(xmp) ?? videoPosition(file.video?.location),
+      place: placeName(["Location", "City", "State", "Country"].map(xmpText)) ?? placeName([iptc.Sublocation, iptc.City, iptc.State, iptc.Country].map(plainText)),
     },
     digitalSourceTypes: [...new Set([...xmpTypes, ...signedTypes])],
     aiMetadataHints,
@@ -162,6 +168,10 @@ function plainText(value: unknown): string | null {
   if (value && typeof value === "object") return plainText((value as Tags).value);
   if (typeof value !== "string" && typeof value !== "number") return null;
   return String(value).split("\0")[0]!.trim() || null;
+}
+
+function placeName(parts: Array<string | null>): string | null {
+  return [...new Set(parts.filter(Boolean))].join(", ") || null;
 }
 
 /** XMP is XML, and exifr leaves its escapes in the text. */
@@ -219,6 +229,12 @@ function xmpPosition(xmp: Tags): Position | null {
   };
   const [altitude, divisor = 1] = (plainText(xmp.GPSAltitude) ?? "NaN").split("/").map(Number);
   return position(degrees(xmp.GPSLatitude), degrees(xmp.GPSLongitude), (altitude! / divisor) * (Number(xmp.GPSAltitudeRef) === 1 ? -1 : 1));
+}
+
+/** A video writes its position as "+48.4565+035.0719/", with the altitude after it if there is one. */
+function videoPosition(location: string | null | undefined): Position | null {
+  const [, latitude, longitude, altitude = NaN] = location?.match(/^([+-]\d\d(?:\.\d+)?)([+-]\d{3}(?:\.\d+)?)([+-][\d.]+)?$/) ?? [];
+  return position(Number(latitude), Number(longitude), Number(altitude));
 }
 
 export async function lookupPhoto(
@@ -337,10 +353,16 @@ export async function lookupPhoto(
       `Some of the metadata could not be read (${unread.join("; ")}), so the file may hold a camera, date or location that is missing here.`,
     );
   }
-  if (exifData.gps) {
+  // Reports get shared too, so the exact coordinates are only in the data. Two decimals are about a kilometer.
+  const near = exifData.gps ? `near ${exifData.gps.latitude.toFixed(2)}, ${exifData.gps.longitude.toFixed(2)}` : null;
+  const videoHasPlace = videoPosition(file.video?.location) !== null;
+  if (near) {
     warnings.push(
-      `Embedded GPS coordinates detected (${exifData.gps.latitude.toFixed(5)}, ${exifData.gps.longitude.toFixed(5)}). Avoid sharing raw coordinates if this is a private photo.`,
+      `The file says where the photo was taken: ${near}. Anyone who gets the file can read the exact coordinates${videoHasPlace ? ", also from the video in it" : ""}.${isRemote ? "" : " Before you share it, remove them from a copy and check the copy again."}`,
     );
+  }
+  if (file.video) {
+    warnings.push("This is a motion photo: the file also holds a short video, which can have sound. Whoever gets the file gets the video too.");
   }
   if (c2pa.detected) {
     warnings.push("C2PA Content Credentials JUMBF box detected. Cryptographic signature verification requires a C2PA trust-list verifier (e.g. contentcredentials.org/verify).");
@@ -356,7 +378,8 @@ export async function lookupPhoto(
       exifData.modifyDate ||
       exifData.artist ||
       exifData.copyright ||
-      exifData.gps,
+      exifData.gps ||
+      exifData.place,
   );
 
   const metaEvId = collector.add({
@@ -378,7 +401,9 @@ export async function lookupPhoto(
   }
   if (exifData.dateTimeOriginal) signals.push(`Captured: ${exifData.dateTimeOriginal}`);
   if (exifData.software) signals.push(`Software: ${exifData.software}`);
-  if (exifData.gps) signals.push(`GPS: ${exifData.gps.latitude.toFixed(5)}, ${exifData.gps.longitude.toFixed(5)}`);
+  if (near) signals.push(`GPS: ${near}`);
+  if (exifData.place) signals.push(`Place: ${exifData.place}`);
+  if (file.video) signals.push("Motion photo with a video inside");
   if (c2pa.detected) signals.push(`C2PA Content Credentials detected (${c2pa.markers.join(", ")})`);
   const aiHints = Object.keys(aiMetadataHints);
   if (aiHints.length > 0) signals.push(`AI metadata hints: ${aiHints.join(", ")}`);
@@ -426,6 +451,7 @@ export async function lookupPhoto(
       digitalSourceTypes,
       aiMetadataHints,
       exif: exifData,
+      hasVideo: file.video !== null,
       pngTextChunks: file.text,
     },
     warnings,
@@ -462,7 +488,9 @@ function emptyPhotoData(sourceType: "local-file" | "remote-url"): PhotoLookupDat
       artist: null,
       copyright: null,
       gps: null,
+      place: null,
     },
+    hasVideo: false,
     pngTextChunks: {},
   };
 }

@@ -13,11 +13,14 @@ export interface ImageFile {
   c2pa: Uint8Array | null;
   /** PNG text, by keyword. */
   text: Record<string, string>;
+  /** The short video in the file of a motion photo, and the coordinates it holds, such as "+48.4565+035.0719/". */
+  video: { location: string | null } | null;
   /** Why the file could only be read in part, if so. */
   problem: string | null;
 }
 
 const MAX_TEXT_BYTES = 8 * 1024 * 1024;
+const VIDEO_TYPES = /^(?:mp4\d|iso[m\d]|avc1|qt {2})$/;
 const C2PA_BOX_UUID = "d8fec3d61b0e483c92975828877ec481";
 
 export function detectImageFormat(bytes: Uint8Array): string {
@@ -45,6 +48,7 @@ export function readImageFile(bytes: Uint8Array, format = detectImageFormat(byte
     iptc: null,
     c2pa: null,
     text: {},
+    video: motionVideo(bytes),
     problem: null,
   };
   try {
@@ -58,6 +62,17 @@ export function readImageFile(bytes: Uint8Array, format = detectImageFormat(byte
     file.problem = error instanceof Error ? error.message : String(error);
   }
   return file;
+}
+
+/** Phones put a motion photo's video behind the picture, or into a box of their own in a HEIC file. */
+function motionVideo(bytes: Uint8Array): ImageFile["video"] {
+  const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  // A HEIC file is a file of this kind itself, with its own type at the start.
+  let start = buffer.indexOf("ftyp", 12);
+  while (start >= 0 && !VIDEO_TYPES.test(ascii(bytes, start + 4, 4))) start = buffer.indexOf("ftyp", start + 4);
+  if (start < 0) return null;
+  const location = buffer.indexOf("\xa9xyz", start, "latin1");
+  return { location: location < 0 ? null : (/^[-+.\d]+/.exec(ascii(bytes, location + 8, 40))?.[0] ?? null) };
 }
 
 function readJpeg(bytes: Uint8Array, file: ImageFile): void {

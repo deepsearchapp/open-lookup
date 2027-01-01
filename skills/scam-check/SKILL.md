@@ -1,6 +1,6 @@
 ---
 name: scam-check
-description: Review a suspicious email, SMS, or link for phishing or scam cues without opening it. Check a public domain's registration age on request. Use for questions like “Is this delivery text real?” or “Should I click this?”.
+description: Review a suspicious email, SMS, or link for phishing or scam cues without opening it. Check a public domain's registration age on request. Use for questions like “Is this delivery text real?”, “Should I click this?” or “I clicked it, what now?”.
 ---
 
 # Scam Check by DeepSearch
@@ -41,6 +41,32 @@ For a match, give the UTC registration date, age in days, registry source and ch
 
 Lead with the next action, then give the strongest specific evidence, the uncertainty and an independent verification route. Never assign a probability, declare a link safe or accuse a person on pattern matches. A normal-looking message may still be fraudulent.
 
+Never repeat a code, password or token from the message in your answer or in a command.
+
 Example for a delivery fee text with a short link:
 
 > Leave the link unopened. The text asks for a fee under time pressure and hides the destination behind a short link. I can't verify the sender from the text. Check the order in the retailer's app using your original order details.
+
+## If they already clicked, paid or shared something
+
+Lead with the steps that fit what happened, the most urgent first:
+
+- **Paid, or gave card or bank details:** Call the bank now, at the number on the card or in its app, and ask it to stop the payment.
+- **Gave a one-time code:** Someone may be in the account already. Contact the bank or service now through its own app or site.
+- **Gave a password:** Change it on the real site and everywhere else it was used, and turn on two-step sign-in.
+- **Opened a file, installed something or let someone control the device:** Run a full scan with up-to-date security software. On a work device, tell the IT department.
+- **Only opened the page:** Close it, and delete anything it downloaded without opening it.
+
+Warn them that whoever offers to get the money back is often the next scammer.
+
+## Where to report it
+
+Name the place for the user's country and leave the sending to them. Reports work best with the original message, so they should keep it.
+
+- **US:** Forward emails to reportphishing@apwg.org and texts to 7726, and report at https://reportfraud.ftc.gov. For stolen personal data, https://www.identitytheft.gov has the steps.
+- **UK:** Forward emails to report@phishing.gov.uk and texts to 7726. For lost money or a hacked account, https://www.reportfraud.police.uk, or in Scotland the police at 101.
+- **Canada:** https://reportcyberandfraud.canada.ca
+- **Australia:** https://www.scamwatch.gov.au/report-a-scam
+- **EU:** https://www.europol.europa.eu/report-a-crime/report-cybercrime-online links to the police of each country.
+
+For any other country, look up the official place instead of naming one from memory. The organization that the message imitates often takes reports too.
