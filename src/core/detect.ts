@@ -1,8 +1,10 @@
 import { existsSync } from "node:fs";
 import { isIP } from "node:net";
+import { findPhoneNumbersInText } from "libphonenumber-js/max";
 import type { LookupKind } from "../types.js";
 import { accountBehind, shortAddress } from "./account-links.js";
 import { isDomainName, normalizeDomain } from "./domain-name.js";
+import { readEmailAddresses } from "./email-address.js";
 import { isCoordinates, isStreetAddress } from "./street-address.js";
 
 export interface DetectionResult {
@@ -16,13 +18,18 @@ const VIN_REGEX = /^[A-HJ-NPR-Z0-9]{17}$/i;
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 const IMAGE_EXT_REGEX = /\.(?:jpe?g|png|webp|tiff?|heic|heif|avif|gif)$/i;
 const HANDLE_REGEX = /^@?[a-z0-9][a-z0-9._-]{0,38}$/i;
-const PHONE_CHARS_REGEX = /^\+?[\d\s().‐-―/-]{7,24}?(?:\s*(?:ext\.?|x|#)\s*\d{1,6})?$/i;
+const PHONE_CHARS_REGEX = /^[\d\s()+.,;|‐-―/-]{7,}(?:(?:ext\.?|x|#)\s*\d{1,6})?$/i;
+/** Words that web pages often put before a phone number, and words between two numbers. */
+const PHONE_WORDS = new RegExp(
+  `(?<!\\p{L})(?:${[
+    "t[eé]l[a-zéó]*", "tlf", "[tpfm](?=[\\s.:])", "phone(?: number)?", "fone", "ph", "mob(?:ile?)?", "cell", "gsm", "fax", "faks", "call(?: us)?(?: now)?", "contact(?: us)?",
+    "hotline", "toll[ -]free", "whatsapp", "тел\\p{L}*", "моб", "факс", "τηλ\\p{L}*", "(?:số )?điện thoại", "(?<=\\d )(?:or|and|oder|und|ou|et)(?= )",
+  ].join("|")})(?!\\p{L})[\\s.:]*|\\p{L}{0,6}(?:电话|電話|手机|热线|传真|傳真|전화|팩스|โทร)\\p{L}{0,6}[\\s.:]*`,
+  "giu",
+);
 
 export function detectLookupKind(rawInput: string): DetectionResult {
-  const trimmed = rawInput
-    .trim()
-    .replace(/^mailto:([^?]*).*$/i, "$1")
-    .replace(/^tel:([^;]*).*$/i, "$1");
+  const trimmed = rawInput.trim();
 
   // 1. Local image file path
   if ((IMAGE_EXT_REGEX.test(trimmed) && !/^https?:\/\//i.test(trimmed)) || looksLikeLocalPath(trimmed)) {
@@ -68,13 +75,14 @@ export function detectLookupKind(rawInput: string): DetectionResult {
     }
   }
 
-  // 3. Email address
-  if (EMAIL_REGEX.test(trimmed)) {
+  // 3. Email address, alone or in a text such as "Jane Doe <jane@example.com>"
+  const emails = readEmailAddresses(trimmed);
+  if (emails.length > 0 || EMAIL_REGEX.test(trimmed)) {
     return {
       kind: "email",
-      normalized: trimmed.toLowerCase(),
+      normalized: emails.length === 1 ? emails[0]!.address : trimmed,
       confidence: 0.99,
-      reason: "Input matches an email address.",
+      reason: emails.length > 1 ? `Input holds ${emails.length} email addresses.` : "Input holds an email address.",
     };
   }
 
@@ -125,9 +133,8 @@ export function detectLookupKind(rawInput: string): DetectionResult {
     };
   }
 
-  // 8. Phone number (must have 7-15 digits before any extension)
-  const digitCount = (trimmed.replace(/(?:ext\.?|x|#)\s*\d+$/i, "").match(/\d/g) ?? []).length;
-  if (PHONE_CHARS_REGEX.test(trimmed) && digitCount >= 7 && digitCount <= 15) {
+  // 8. Phone number
+  if (holdsPhoneNumber(trimmed)) {
     return {
       kind: "phone",
       normalized: trimmed,
@@ -178,6 +185,15 @@ export function detectLookupKind(rawInput: string): DetectionResult {
 
 export function isHandle(input: string): boolean {
   return HANDLE_REGEX.test(input);
+}
+
+/** Whether a text holds a number with its country code, or nothing but numbers with 7 to 15 digits. */
+function holdsPhoneNumber(input: string): boolean {
+  const text = input.normalize("NFKC");
+  if (findPhoneNumbersInText(text).length > 0) return true;
+  const numbers = text.replace(PHONE_WORDS, ";").trim();
+  const parts = numbers.split(/[,;|]/).flatMap((part) => [part, ...part.split("/")]);
+  return PHONE_CHARS_REGEX.test(numbers) && parts.some((part) => /^(?:\D*\d){7,15}(?:\D|$)/.test(part));
 }
 
 function looksLikeLocalPath(input: string): boolean {

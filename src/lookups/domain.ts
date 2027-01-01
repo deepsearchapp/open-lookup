@@ -1,6 +1,7 @@
 import { Resolver } from "node:dns/promises";
 import { isIP } from "node:net";
 import { isDomainName, normalizeDomain, registeredNames } from "../core/domain-name.js";
+import { inferMailProvider } from "../core/mail-providers.js";
 import { buildEscalationHint, EvidenceCollector, capEvidence } from "../core/evidence.js";
 import { readPage } from "../core/html.js";
 import { errorMessage, fetchBytes, fetchJson, fetchText, nowIso, receiptFromHttp, type FetchBytesResult, type FetchTextResult } from "../core/http.js";
@@ -13,6 +14,8 @@ import {
 import { readCertificate, type CertificateHolder } from "../core/certificate.js";
 import { registrantName, registrarName, type RdapEntity } from "../core/rdap-contacts.js";
 import { registryServer } from "../core/registries.js";
+
+export { inferMailProvider };
 
 export interface DomainLookupData {
   domain: string;
@@ -61,23 +64,6 @@ export interface DomainLookupData {
     hasLlmsTxt: boolean;
     hasSecurityTxt: boolean;
   };
-}
-
-export function inferMailProvider(mxHosts: string[]): string | null {
-  const joined = mxHosts.join(" ").toLowerCase();
-  if (joined.includes("gmail-smtp-in.l.google.com")) return "Gmail";
-  if (joined.includes("google.com") || joined.includes("googlemail.com")) return "Google Workspace";
-  if (joined.includes("olc.protection.outlook.com")) return "Outlook.com";
-  if (joined.includes("outlook.com") || joined.includes("protection.outlook.com")) return "Microsoft 365";
-  if (joined.includes("protonmail.ch")) return "Proton Mail";
-  if (joined.includes("messagingengine.com")) return "Fastmail";
-  if (joined.includes("zoho.com") || joined.includes("zoho.eu")) return "Zoho Mail";
-  if (joined.includes("cloudflare.net")) return "Cloudflare Email Routing";
-  if (joined.includes("improvmx.com")) return "ImprovMX";
-  if (joined.includes("amazonses.com")) return "Amazon SES";
-  if (joined.includes("mimecast.com")) return "Mimecast";
-  if (joined.includes("pphosted.com")) return "Proofpoint";
-  return null;
 }
 
 interface RdapResponse {
@@ -189,13 +175,14 @@ export async function lookupDomain(
     warnings.push("Domain has MX records but no DMARC (_dmarc) TXT record was found.");
   }
 
+  const mail = dnsResult.data.mailProviderHint ?? dnsResult.data.mx[0]?.exchange;
   const signals: string[] = [];
   if (partOf) signals.push(`Subdomain, ${partOf}`);
   if (holder) signals.push(`Website certificate issued to: ${holder}`);
   if (registrant) signals.push(`Registered by: ${registrant}`);
   if (rdapResult.data?.registrar) signals.push(`Registrar: ${rdapResult.data.registrar}`);
   if (rdapResult.data?.createdAt) signals.push(`Created: ${rdapResult.data.createdAt.slice(0, 10)}`);
-  if (dnsResult.data.mailProviderHint) signals.push(`Mail: ${dnsResult.data.mailProviderHint}`);
+  if (mail) signals.push(`Mail: ${mail}`);
   if (dnsResult.data.nullMx) signals.push("Null MX: accepts no mail");
   if (dnsResult.data.spf) signals.push("SPF present");
   if (dnsResult.data.dmarc) signals.push("DMARC present");
@@ -261,7 +248,7 @@ export async function lookupDomain(
           rdapResult.data?.registrar ? `registrar ${rdapResult.data.registrar}` : null,
           rdapResult.data?.createdAt ? `created ${rdapResult.data.createdAt.slice(0, 10)}` : null,
           dnsResult.data.a.length ? `${dnsResult.data.a.length} A record(s)` : null,
-          dnsResult.data.mailProviderHint ? `mail ${dnsResult.data.mailProviderHint}` : null,
+          mail ? `mail ${mail}` : null,
           dnsResult.data.nullMx ? "accepts no mail" : null,
           webResult.redirectsTo ? `redirects to ${webResult.redirectsTo}` : null,
           webResult.data.hasLlmsTxt ? "llms.txt found" : null,
