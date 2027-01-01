@@ -20,7 +20,7 @@ Every lookup returns the same deterministic envelope (`schemaVersion: "1.0.0"`):
 
 ```bash
 # Install the newest release
-npm install -g --allow-remote=root https://github.com/deepsearchapp/open-lookup/releases/download/v0.2.2/open-lookup-0.2.2.tgz
+npm install -g --allow-remote=root https://github.com/deepsearchapp/open-lookup/releases/download/v0.2.3/open-lookup-0.2.3.tgz
 
 # Auto-detect what an input is and inspect it
 open-lookup auto "stripe.com"
@@ -71,13 +71,13 @@ The commands below run the built package of a release, so the server starts with
 ### Claude Code
 
 ```bash
-claude mcp add open-lookup -- npx -y --allow-remote=root https://github.com/deepsearchapp/open-lookup/releases/download/v0.2.2/open-lookup-0.2.2.tgz mcp
+claude mcp add open-lookup -- npx -y --allow-remote=root https://github.com/deepsearchapp/open-lookup/releases/download/v0.2.3/open-lookup-0.2.3.tgz mcp
 ```
 
 ### Codex CLI
 
 ```bash
-codex mcp add open-lookup -- npx -y --allow-remote=root https://github.com/deepsearchapp/open-lookup/releases/download/v0.2.2/open-lookup-0.2.2.tgz mcp
+codex mcp add open-lookup -- npx -y --allow-remote=root https://github.com/deepsearchapp/open-lookup/releases/download/v0.2.3/open-lookup-0.2.3.tgz mcp
 ```
 
 ### Cursor (`.cursor/mcp.json`) / Claude Desktop
@@ -90,7 +90,7 @@ codex mcp add open-lookup -- npx -y --allow-remote=root https://github.com/deeps
       "args": [
         "-y",
         "--allow-remote=root",
-        "https://github.com/deepsearchapp/open-lookup/releases/download/v0.2.2/open-lookup-0.2.2.tgz",
+        "https://github.com/deepsearchapp/open-lookup/releases/download/v0.2.3/open-lookup-0.2.3.tgz",
         "mcp"
       ]
     }

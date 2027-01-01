@@ -1,6 +1,6 @@
 {
   "name": "open-lookup",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Zero-API-key public entity lookup CLI, local MCP server, and Agent Skills for AI agents — company, handle, domain, email, VIN, phone, address, and photo provenance with source receipts.",
   "type": "module",
   "main": "./dist/index.js",
