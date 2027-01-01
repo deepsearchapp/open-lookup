@@ -14,7 +14,7 @@ Every lookup returns a strict JSON or citation-indexed Markdown envelope (`schem
 
 ## Lookup Commands & MCP Tools
 
-- `company` / `lookup_company`: SEC EDGAR + GLEIF LEI + GitHub Org. With `--domain` also RDAP/DNS/certificate, and the company that the website names as its owner is marked
+- `company` / `lookup_company`: SEC EDGAR + GLEIF LEI + GitHub Org. With `--domain` also RDAP/DNS/certificate, and the company named in the certificate or registration is marked
 - `handle` / `lookup_handle`: GitHub, Hacker News, Bluesky, Reddit, npm, PyPI, Hugging Face, ORCID, Keybase
 - `domain` / `lookup_domain`: RDAP, DNS (A/AAAA/MX/NS/TXT/SPF/DMARC/CAA), website certificate, crt.sh CT logs, robots/llms/security.txt, HTML metadata
 - `email` / `lookup_email`: Syntax, role/webmail/alias/disposable classification, misspelled providers, domain MX/SPF/DMARC, Gravatar SHA-256, keys.openpgp.org, GitHub account of a no-reply address

@@ -189,7 +189,7 @@ describe("company behind a website", () => {
     }
     return search(query, { ...answers, domain });
   };
-  const named = (owner: string) => `Has the name that acme.example gives its owner: ${owner}`;
+  const named = (owner: string) => `Has the name in the certificate or registration of acme.example: ${owner}`;
 
   it("is found by its legal name, even if the brand leads to others", async (t) => {
     const registered = [{ name: "SHOPPY LIMITED" }, { name: "ACME GROUP ANONİM ŞİRKETİ" }];
@@ -197,7 +197,7 @@ describe("company behind a website", () => {
     assert.deepEqual(names, ["ACME GROUP ANONİM ŞİRKETİ", "SHOPPY LIMITED"]);
     assert.deepEqual(result.candidates.map(({ signals }) => signals.includes(named("Acme Group A.Ş."))), [true, false]);
     assert.ok(result.unknowns.some((note) => /can also be a parent company/.test(note)));
-    assert.ok(!result.warnings.some((warning) => /gives its owner/.test(warning)));
+    assert.ok(!result.warnings.some((warning) => /certificate or registration/.test(warning)));
   });
 
   it("comes after a large company with the searched name, which can be its parent", async (t) => {
@@ -219,14 +219,16 @@ describe("company behind a website", () => {
     const registered = [{ name: "ACME LIMITED" }];
     const warnings = async (answers: Parameters<typeof search>[1]) =>
       (await website(t, "Acme", answers)).result.warnings.filter((warning) => /SEC and GLEIF records/.test(warning)).join();
-    assert.match(await warnings({ registered, owner: "Else Inc." }), /^None of .* has the name that acme\.example gives its owner: Else Inc\./);
-    assert.match(await warnings({ registered }), /^Found no company name in the certificate or registration of acme\.example/);
-    assert.equal(await warnings({ owner: "Else Inc." }), "", "no records, nothing to doubt");
+    assert.match(await warnings({ registered, owner: "Else Inc." }), /^None of .* has the name in the certificate or registration of acme\.example \("Else Inc\."\), so/);
+    assert.match(await warnings({ registered }), /shows which company owns acme\.example/);
+    const { result } = await website(t, "Acme", { owner: "Else Inc." });
+    assert.match(result.summary, /^No .* matched "Acme"\. The certificate or registration of acme\.example names "Else Inc\."\./);
+    assert.ok(!result.warnings.some((warning) => /SEC and GLEIF records/.test(warning)), "no records, nothing to doubt");
   });
 
   it("isn't the host that registered the domain above it", async (t) => {
     const { result } = await website(t, "Acme", { domain: "shop.acme.example", registered: [{ name: "ACME LIMITED" }], owner: "Acme" });
-    assert.ok(result.warnings.some((warning) => warning.startsWith("Found no company name in the certificate or registration of shop.acme.example")));
-    assert.ok(!result.candidates.some(({ signals }) => signals.some((signal) => /gives its owner/.test(signal))));
+    assert.ok(result.warnings.some((warning) => /shows which company owns shop\.acme\.example/.test(warning)));
+    assert.ok(!result.candidates.some(({ signals }) => signals.some((signal) => /certificate or registration/.test(signal))));
   });
 });

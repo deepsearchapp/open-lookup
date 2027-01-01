@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events";
 import { describe, it, type TestContext } from "node:test";
 import tls from "node:tls";
 import { readCertificate } from "../src/core/certificate.js";
+import { lookupCompany } from "../src/lookups/company.js";
 import { lookupDomain } from "../src/lookups/domain.js";
 
 type Answer = { O?: string | string[]; C?: string } | Error | "silence";
@@ -79,6 +80,20 @@ describe("certificate of a website", () => {
       const failed = res.meta.sourcesFailed.filter(({ source }) => source === "tls-certificate");
       assert.deepEqual(failed, [{ source: "tls-certificate", error }]);
     }
+  });
+
+  it("can name a host, and that isn't the company behind a website below it", async (t) => {
+    websites(t, { "shoppy.host.example": { O: "Host Inc." } });
+    globalThis.fetch = async (input) => {
+      const name = new URL(String(input)).searchParams.get("filter[entity.names]")?.split(/[, ]/)[0];
+      const legalName = { name: `${name} Inc.` };
+      return name ? Response.json({ data: [{ attributes: { lei: name, entity: { legalName, status: "ACTIVE" } } }] }) : new Response("", { status: 404 });
+    };
+    const { candidates, warnings } = await lookupCompany("Shoppy", { domain: "shoppy.host.example" });
+    assert.deepEqual(candidates.map(({ label }) => label), ["Shoppy Inc."]);
+    assert.ok(warnings.some((warning) => /shows which company owns shoppy\.host\.example/.test(warning)));
+    const host = await lookupCompany("Host", { domain: "shoppy.host.example" });
+    assert.equal(host.candidates[0]?.signals[0], "Has the name in the certificate or registration of shoppy.host.example: Host Inc.");
   });
 
   it("is not waited for forever", async (t) => {

@@ -121,7 +121,7 @@ export const COMMAND_INPUT_SCHEMAS: Record<LookupKind | "auto", Record<string, u
       required: ["query"],
       properties: {
         query: { type: "string", description: "Company name, ticker, or legal entity name" },
-        domain: { type: "string", description: "Website domain of the company. Marks the record with the name that the website's certificate or registration gives its owner" },
+        domain: { type: "string", description: "Website domain of the company. Marks the record with the name in the website's certificate or registration" },
         limit: { type: "integer", minimum: 1, maximum: 20, default: 5 },
       },
     },
