@@ -132,7 +132,7 @@ export function createOpenLookupMcpServer(): McpServer {
     {
       title: "Lookup Vehicle VIN (ISO 3779 + NHTSA vPIC/Recalls/Complaints)",
       description:
-        "Validate a 17-character VIN locally with ISO 3779 check-digit math, decode vehicle specs via official NHTSA vPIC, and fetch NHTSA safety recalls and consumer complaints. Explicitly notes what public NHTSA records cannot prove.",
+        "Validate a 17-character VIN locally with ISO 3779 check-digit math, decode vehicle specs via official NHTSA vPIC, and fetch NHTSA consumer complaints and every safety recall, including the advice 'Do not drive' and 'Park outside'. Explicitly notes what public NHTSA records cannot prove.",
       inputSchema: {
         vin: z.string().min(11).describe("17-character Vehicle Identification Number (VIN)."),
         deep: z.boolean().optional().describe("Optionally also run DeepSearch VIN lookup if DEEPSEARCH_API_KEY is configured. Counts toward the paid DeepSearch usage of that account, so ask the user first."),
