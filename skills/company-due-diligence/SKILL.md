@@ -9,13 +9,15 @@ Use this workflow before recommending a vendor, integrating an API, evaluating a
 
 ## Procedure
 
+**If the `open-lookup` command is missing** and its MCP tools aren't connected, put `npx -y --allow-remote=root https://github.com/deepsearchapp/open-lookup/releases/download/v0.2.0/open-lookup-0.2.0.tgz` in its place. This needs Node.js 20.9 or newer. The tool isn't on npm, so `npx open-lookup` doesn't work.
+
 1. **Run the keyless company lookup** with the company's domain if known:
    ```bash
    open-lookup company "<Company Name>" --domain "<domain.com>" --json
    ```
    Or via MCP: call `lookup_company` and `lookup_domain`.
 2. **List every legal entity separately.** Companies often operate multiple subsidiaries across jurisdictions (for example, US Delaware parent vs. Ireland or UK operating entity). Present each `candidates[]` entry with its exact registry (`SEC EDGAR` CIK or `GLEIF` LEI), jurisdiction, and status. If a warning says that GLEIF has more matches than shown, search for the full legal name before reporting that an entity is missing.
-3. **Check domain and mail hygiene.** From `domain` data, verify:
+3. **Check domain and mail hygiene.** From `data.domainSummary` of the company lookup, or from `data` of `lookup_domain`, verify:
    - Organization behind the domain: in the website's certificate (`certificateHolder`, checked by the certificate authority) and in the registration (`rdap.registrant`). If it isn't the company you are checking, find out how the two are related, because it can also be a parent company, an agency or a hosting company.
    - Registration age and registrar (`rdap.createdAt`, `rdap.registrar`)
    - Active DNS + mail authentication (`dns.spf`, `dns.dmarc`, `dns.mailProviderHint`)
