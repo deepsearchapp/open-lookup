@@ -33,7 +33,7 @@ Lookup commands (zero API keys required):
   domain <domain>     RDAP + DNS (A/AAAA/MX/SPF/DMARC/CAA) + crt.sh + robots/llms/security.txt
   email <address>     Syntax/role/disposable + domain MX/SPF/DMARC + Gravatar + OpenPGP
   vin <17-char-vin>   ISO 3779 check-digit + NHTSA vPIC decode + NHTSA recalls & complaints
-  phone <number>      100% local ITU/NANPA validation, E.164, line type (0 network calls)
+  phone <number>      100% local ITU/NANPA validation of one or more numbers, E.164, line type (0 network calls)
   address <place>     OSM Nominatim + US Census Geocoder + elevation + nearby OSM (place-only)
   photo <path|url>    Local SHA-256, dimensions, EXIF/XMP/GPS, AI labels, C2PA Content Credentials
   auto <input>        Auto-detect input type and run the right lookup
