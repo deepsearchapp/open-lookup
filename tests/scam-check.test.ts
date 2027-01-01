@@ -62,6 +62,19 @@ describe("scam-check skill", () => {
     assert.equal(run("link", "bank.example.login.test/path").host, "bank.example.login.test");
   });
 
+  it("names the site that a host only looks like", () => {
+    for (const [host, other] of [
+      ["bank.com-login.example", "bank.com"],
+      ["www.bank.co.uk.login.example", "bank.co.uk"],
+      ["login.bank.com.example.org", "bank.com"],
+      ["bank.nl.login.example", "bank.nl"],
+      ["bank.es-login.example", "bank.es"],
+    ]) assert.deepEqual(run("link", host!).observations, [`looks like ${other} but is another site`], host);
+    for (const host of [
+      "login.bank.co.uk", "bank.com.be", "www.uk-bank.example", "blog.de.bank.example", "service.gov.bc.ca", "s3.ca-central-1.bank.example",
+    ]) assert.deepEqual(run("link", host).observations, [], host);
+  });
+
   it("indicates truncated lists and rejects invalid input before networking", () => {
     const result = run("text", "https://example.com ".repeat(13));
     assert.equal(result.links.length, 12);
