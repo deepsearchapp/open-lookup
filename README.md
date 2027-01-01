@@ -19,28 +19,34 @@ Every lookup returns the same deterministic envelope (`schemaVersion: "1.0.0"`):
 ## Try it in 10 seconds (no API key)
 
 ```bash
+# Install the newest release
+npm install -g --allow-remote=root https://github.com/deepsearchapp/open-lookup/releases/download/v0.2.0/open-lookup-0.2.0.tgz
+
 # Auto-detect what an input is and inspect it
-npx -y github:deepsearchapp/open-lookup auto "stripe.com"
+open-lookup auto "stripe.com"
 
 # Company check across SEC EDGAR, GLEIF LEI, GitHub Org, and RDAP/DNS
-npx -y github:deepsearchapp/open-lookup company "Apple" --domain apple.com --json
+open-lookup company "Apple" --domain apple.com --json
 
 # Check a handle across 9 keyless public APIs (keeps each profile separate)
-npx -y github:deepsearchapp/open-lookup handle torvalds --platforms github,hackernews,bluesky --compact
+open-lookup handle torvalds --platforms github,hackernews,bluesky --compact
 
 # Decode a VIN via ISO 3779 + NHTSA vPIC + NHTSA recalls & complaints
-npx -y github:deepsearchapp/open-lookup vin 1HGCM82633A004352
+open-lookup vin 1HGCM82633A004352
 
 # Inspect local photo EXIF, GPS, AI labels, and C2PA Content Credentials (never uploads the file)
-npx -y github:deepsearchapp/open-lookup photo ./image.jpg --json
+open-lookup photo ./image.jpg --json
 ```
 
-> Using npm 12+ with git fetches restricted? Add `--allow-git=all` (`npx -y --allow-git=all github:deepsearchapp/open-lookup ...`), or install locally from source:
-> ```bash
-> git clone https://github.com/deepsearchapp/open-lookup.git
-> cd open-lookup && npm install && npm run build
-> node dist/cli.js --help
-> ```
+To run it once without installing it, put `npx -y --allow-remote=root <address>` in place of `open-lookup`, with the same address as above. npm 12 needs `--allow-remote=root` for a package from a web address, and older versions ignore it. npm 12 also warns that it blocked the `prepare` script. You can ignore that, because the release is already built.
+
+To build it from source instead:
+
+```bash
+git clone https://github.com/deepsearchapp/open-lookup.git
+cd open-lookup && npm install && npm run build
+node dist/cli.js --help
+```
 
 ## What works with zero API keys
 
@@ -60,7 +66,7 @@ npx -y github:deepsearchapp/open-lookup photo ./image.jpg --json
 
 `open-lookup mcp` starts a local stdio Model Context Protocol server exposing all 9 keyless tools (annotated with `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`) plus an explicit `deepsearch_escalate` tool.
 
-The commands below install the built package of a release, so the server starts within a few seconds. With `github:deepsearchapp/open-lookup`, npm compiles the project first. On a slow connection, that can take longer than the 30 seconds that Claude Code and Codex wait for a server. To update, change the version in the address. npm 12 needs `--allow-remote=root` for a package from a web address, and older versions ignore it.
+The commands below run the built package of a release, so the server starts within a few seconds, and `open-lookup` doesn't have to be installed first. Don't use `github:deepsearchapp/open-lookup` here. npm then builds the project before the first start, which can take longer than the 30 seconds that Claude Code waits for a server. To update, change the version in the address.
 
 ### Claude Code
 
@@ -149,11 +155,11 @@ console.log(photo.data.c2pa, photo.data.exif.gps);
 
 ```bash
 # Try unmetered sandbox fixtures without an account
-npx -y github:deepsearchapp/open-lookup company "Ada Lovelace" --deep --sandbox --json
+open-lookup company "Ada Lovelace" --deep --sandbox --json
 
 # Or run live with a DeepSearch API key (https://deepsearch.app/api)
 export DEEPSEARCH_API_KEY="dsk_..."
-npx -y github:deepsearchapp/open-lookup email "someone@example.com" --deep --json
+open-lookup email "someone@example.com" --deep --json
 ```
 
 You can also connect DeepSearch's hosted OAuth 2.1 MCP server directly at `https://deepsearch.app/api/mcp` ([docs](https://deepsearch.app/ai/mcp)).
