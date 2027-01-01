@@ -97,7 +97,7 @@ export function createOpenLookupMcpServer(): McpServer {
     {
       title: "Lookup Domain (RDAP + DNS + CT Logs + Web Signals)",
       description:
-        "Inspect a domain via RDAP registration records, DNS (A/AAAA/MX/NS/TXT/SPF/DMARC/CAA), crt.sh Certificate Transparency logs, robots.txt/llms.txt/security.txt, and page metadata. Returns sourced evidence receipts.",
+        "Inspect a domain via RDAP registration records, DNS (A/AAAA/MX/NS/TXT/SPF/DMARC/CAA), the organization in the website's certificate, crt.sh Certificate Transparency logs, robots.txt/llms.txt/security.txt, and page metadata. Returns sourced evidence receipts.",
       inputSchema: {
         domain: z.string().min(1).describe("Domain name or URL (e.g. stripe.com or https://deepsearch.app)."),
       },

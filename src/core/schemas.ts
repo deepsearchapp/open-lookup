@@ -69,7 +69,7 @@ export const LOOKUP_RESULT_JSON_SCHEMA = {
           source: { type: "string" },
           url: { type: "string" },
           fetchedAt: { type: "string", format: "date-time" },
-          method: { type: "string", enum: ["http-get", "http-head", "http-post", "dns", "local"] },
+          method: { type: "string", enum: ["http-get", "http-head", "http-post", "dns", "tls", "local"] },
           status: { type: "integer" },
           sha256: { type: "string" },
           confidence: { type: "string", enum: ["official", "verified", "inferred", "unverified"] },
@@ -134,7 +134,7 @@ export const COMMAND_INPUT_SCHEMAS: Record<LookupKind | "auto", Record<string, u
   },
   domain: {
     command: "open-lookup domain <domain>",
-    sources: ["RDAP (the domain's registry)", "DNS (A/AAAA/MX/NS/TXT/SPF/DMARC/CAA)", "crt.sh CT Logs", "robots.txt / llms.txt / security.txt", "HTML metadata"],
+    sources: ["RDAP (the domain's registry and registrar)", "DNS (A/AAAA/MX/NS/TXT/SPF/DMARC/CAA)", "Website certificate (TLS)", "crt.sh CT Logs", "robots.txt / llms.txt / security.txt", "HTML metadata"],
     input: {
       type: "object",
       required: ["domain"],
