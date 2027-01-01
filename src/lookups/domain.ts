@@ -55,7 +55,9 @@ export interface DomainLookupData {
 
 export function inferMailProvider(mxHosts: string[]): string | null {
   const joined = mxHosts.join(" ").toLowerCase();
+  if (joined.includes("gmail-smtp-in.l.google.com")) return "Gmail";
   if (joined.includes("google.com") || joined.includes("googlemail.com")) return "Google Workspace";
+  if (joined.includes("olc.protection.outlook.com")) return "Outlook.com";
   if (joined.includes("outlook.com") || joined.includes("protection.outlook.com")) return "Microsoft 365";
   if (joined.includes("protonmail.ch")) return "Proton Mail";
   if (joined.includes("messagingengine.com")) return "Fastmail";
