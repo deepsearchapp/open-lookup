@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { describe, it } from "node:test";
+import { Resolver } from "node:dns/promises";
+import { describe, it, type TestContext } from "node:test";
 import { lookupCompany } from "../src/lookups/company.js";
 
 interface Entity {
@@ -38,17 +39,19 @@ const matches = (searched: string) => ({ name, also = "", formerly = "" }: Entit
 
 /**
  * Answers without the network. "main" are the oldest current companies in GLEIF and "closest" the closest names.
- * Entities in "registered" are in both, but only if GLEIF would find them.
+ * Entities in "registered" are in both, but only if GLEIF would find them. "owner" is who registered acme.example.
  */
 async function search(
   query: string,
-  { main = [], closest = [], registered = [], total, filers = [], failing = false }: {
+  { main = [], closest = [], registered = [], total, filers = [], failing = false, domain, owner }: {
     main?: Entity[];
     closest?: Entity[];
     registered?: Entity[];
     total?: number;
     filers?: Array<[ticker: string, title: string, cik: number]>;
     failing?: boolean;
+    domain?: string;
+    owner?: string;
   },
 ) {
   const urls: URL[] = [];
@@ -60,10 +63,19 @@ async function search(
       if (!url.searchParams.has("filter[registration.status]")) return gleif([...closest, ...found], total);
       return failing ? new Response("", { status: 503 }) : gleif([...main, ...found]);
     }
+    if (url.hostname === "data.iana.org") return Response.json({ services: [[["example"], ["https://rdap.example/"]]] });
+    if (url.href === "https://rdap.example/domain/acme.example") {
+      const registrant = { roles: ["registrant"], vcardArray: ["vcard", [["org", {}, "text", owner]]] };
+      return Response.json({
+        ldhName: "acme.example",
+        events: [{ eventAction: "registration", eventDate: "2001-02-03" }],
+        entities: owner ? [registrant] : [],
+      });
+    }
     if (!url.pathname.endsWith("company_tickers.json")) return new Response("", { status: 404 });
     return new Response(JSON.stringify(filers.map(([ticker, title, cik_str]) => ({ ticker, title, cik_str }))));
   };
-  const result = await lookupCompany(query, { fetch });
+  const result = await lookupCompany(query, { fetch, ...(domain ? { domain } : {}) });
   return {
     result,
     names: result.data.gleifEntities.map(({ legalName }) => legalName),
@@ -167,5 +179,56 @@ describe("company names in SEC EDGAR and GitHub", () => {
     assert.deepEqual((await search("Acmé", {})).githubPaths, ["/orgs/acme"]);
     assert.deepEqual((await search("Ørsted", {})).githubPaths, ["/orgs/orsted"]);
     assert.deepEqual((await search("Acme Газ", {})).githubPaths, []);
+  });
+});
+
+describe("company behind a website", () => {
+  const website = (t: TestContext, query: string, { domain = "acme.example", ...answers }: Parameters<typeof search>[1]) => {
+    for (const method of ["resolve4", "resolve6", "resolveMx", "resolveNs", "resolveTxt", "resolveCaa"] as const) {
+      t.mock.method(Resolver.prototype, method, async () => []);
+    }
+    return search(query, { ...answers, domain });
+  };
+  const named = (owner: string) => `Has the name in the certificate or registration of acme.example: ${owner}`;
+
+  it("is found by its legal name, even if the brand leads to others", async (t) => {
+    const registered = [{ name: "SHOPPY LIMITED" }, { name: "ACME GROUP ANONİM ŞİRKETİ" }];
+    const { names, result } = await website(t, "Shoppy", { registered, owner: "Acme Group A.Ş." });
+    assert.deepEqual(names, ["ACME GROUP ANONİM ŞİRKETİ", "SHOPPY LIMITED"]);
+    assert.deepEqual(result.candidates.map(({ signals }) => signals.includes(named("Acme Group A.Ş."))), [true, false]);
+    assert.ok(result.unknowns.some((note) => /can also be a parent company/.test(note)));
+    assert.ok(!result.warnings.some((warning) => /certificate or registration/.test(warning)));
+  });
+
+  it("comes after a large company with the searched name, which can be its parent", async (t) => {
+    const registered = [{ name: "Acme Bank" }, { name: "Acme Web GmbH" }, { name: "Acme AG", parent: true }];
+    const filers: Array<[string, string, number]> = [["ACF", "Acme Foods Inc.", 1], ["ACM", "Acme Inc.", 2]];
+    const { result, searched } = await website(t, "Acme", { registered, filers, owner: "ACME Web" });
+    const labels = result.candidates.map(({ label }) => label.replace(/ \(.*/, ""));
+    assert.deepEqual(labels, ["Acme Inc.", "Acme AG", "Acme Web GmbH", "Acme Foods Inc.", "Acme Bank"]);
+    assert.ok(result.candidates[2]?.signals.includes(named("ACME Web")));
+    assert.equal(searched.length, 2, "the owner is already there");
+  });
+
+  it("is the head of a group if another company has the same name", async (t) => {
+    const registered = [{ name: "Acme SA" }, { name: "ACME", parent: true }];
+    assert.deepEqual((await website(t, "acmegroup", { registered, owner: "Acme sa" })).names, ["ACME", "Acme SA"]);
+  });
+
+  it("stays open if no record has its name or the website doesn't give one", async (t) => {
+    const registered = [{ name: "ACME LIMITED" }];
+    const warnings = async (answers: Parameters<typeof search>[1]) =>
+      (await website(t, "Acme", answers)).result.warnings.filter((warning) => /SEC and GLEIF records/.test(warning)).join();
+    assert.match(await warnings({ registered, owner: "Else Inc." }), /^None of .* has the name in the certificate or registration of acme\.example \("Else Inc\."\), so/);
+    assert.match(await warnings({ registered }), /shows which company owns acme\.example/);
+    const { result } = await website(t, "Acme", { owner: "Else Inc." });
+    assert.match(result.summary, /^No .* matched "Acme"\. The certificate or registration of acme\.example names "Else Inc\."\./);
+    assert.ok(!result.warnings.some((warning) => /SEC and GLEIF records/.test(warning)), "no records, nothing to doubt");
+  });
+
+  it("isn't the host that registered the domain above it", async (t) => {
+    const { result } = await website(t, "Acme", { domain: "shop.acme.example", registered: [{ name: "ACME LIMITED" }], owner: "Acme" });
+    assert.ok(result.warnings.some((warning) => /shows which company owns shop\.acme\.example/.test(warning)));
+    assert.ok(!result.candidates.some(({ signals }) => signals.some((signal) => /certificate or registration/.test(signal))));
   });
 });

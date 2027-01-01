@@ -7,8 +7,8 @@ import {
   type LookupOptions,
   type LookupResult,
 } from "../types.js";
-import { isDomainName, isNameWithInitials, nameInDomain, normalizeDomain } from "../core/domain-name.js";
-import { lookupDomain, type DomainLookupData } from "./domain.js";
+import { isDomainName, isNameWithInitials, nameInDomain, normalizeDomain, registeredNames } from "../core/domain-name.js";
+import { lookupDomain, OWNER_CAUTION, type DomainLookupData } from "./domain.js";
 
 /** SEC EDGAR requires a plain "AppName ContactEmail" without URLs or parentheses. */
 export const SEC_USER_AGENT = "DeepSearch open-lookup support@deepsearch.app";
@@ -117,7 +117,7 @@ export async function lookupCompany(
   const inferredDomain = options.domain ? normalizeDomain(options.domain) : queryDomain;
   const searchTerm = queryDomain ? nameInDomain(queryDomain) : trimmed;
 
-  const [gleifEntities, secFilers, githubOrgs, domainLookupRes] = await Promise.all([
+  const [namedEntities, namedFilers, githubOrgs, domainLookupRes] = await Promise.all([
     queryGleif(searchTerm, limit, collector, options, warnings),
     querySecEdgar(searchTerm, limit, collector, options),
     queryGitHubOrgs(searchTerm, collector, options),
@@ -147,11 +147,41 @@ export async function lookupCompany(
     }
   }
 
+  // A website often names its owner, and a search for the brand doesn't find that: trendyol.com belongs to DSM Grup.
+  const foundByName = [...namedFilers, ...namedEntities];
+  const owners = domainSummary ? ownersOf(domainSummary, foundByName) : [];
+  const ownerOf = (record: SecCompanyRecord | GleifEntityRecord) => owners.find((owner) => hasName(record, owner));
+  const isOwnerFound = foundByName.some(ownerOf);
+  const more = await Promise.all(
+    (isOwnerFound ? [] : owners).map((owner) =>
+      Promise.all([querySecEdgar(owner, limit, collector, options), queryGleif(owner, limit, collector, options, [])]),
+    ),
+  );
+  // The owner can be a subsidiary or a new parent company, so a large company with the searched name stays before it.
+  const placeOf = (record: SecCompanyRecord | GleifEntityRecord) => {
+    const isFiler = "cik" in record;
+    const isLarge = isFiler || record.isGroupParent;
+    if (isLarge && hasName(record, searchTerm)) return 0;
+    if (isFiler && record.ticker === trimmed) return 0;
+    return !ownerOf(record) ? 3 : isLarge ? 1 : 2;
+  };
+  const inOrder = <T extends SecCompanyRecord | GleifEntityRecord>(named: T[], owned: T[]) => {
+    const all = [...new Map([...named, ...owned.filter(ownerOf)].map((record) => [candidateId(record), record])).values()];
+    if (owners.length > 0) all.sort((a, b) => placeOf(a) - placeOf(b));
+    return all.slice(0, limit);
+  };
+  const secFilers = inOrder(namedFilers, more.flatMap(([filers]) => filers));
+  const gleifEntities = inOrder(namedEntities, more.flatMap(([, entities]) => entities));
+  const ownerSignals = (record: SecCompanyRecord | GleifEntityRecord) => {
+    const owner = ownerOf(record);
+    return owner ? [`Has the name in the certificate or registration of ${inferredDomain}: ${owner}`] : [];
+  };
+
   const candidates: CandidateIdentity[] = [];
 
   for (const sec of secFilers) {
     candidates.push({
-      id: `sec:CIK${sec.cik}`,
+      id: candidateId(sec),
       label: `${sec.title} (${sec.ticker} · US SEC CIK ${sec.cik})`,
       kind: "company",
       confidence: 0.94,
@@ -172,6 +202,7 @@ export async function lookupCompany(
         stateOfIncorporation: sec.stateOfIncorporation,
       },
       signals: [
+        ...ownerSignals(sec),
         `SEC Ticker: ${sec.ticker}`,
         ...(sec.sicDescription ? [`SIC: ${sec.sicDescription}`] : []),
         ...(sec.recentFilings.slice(0, 3).map((f) => `${f.form} filed ${f.filingDate}`)),
@@ -183,7 +214,7 @@ export async function lookupCompany(
 
   for (const ent of gleifEntities) {
     candidates.push({
-      id: `gleif:${ent.lei}`,
+      id: candidateId(ent),
       label: `${ent.legalName}${ent.jurisdiction ? ` (${ent.jurisdiction})` : ""}`,
       kind: "company",
       confidence: 0.91,
@@ -201,6 +232,7 @@ export async function lookupCompany(
         status: ent.status,
       },
       signals: [
+        ...ownerSignals(ent),
         `GLEIF Legal Entity Identifier: ${ent.lei}`,
         ...(ent.isGroupParent ? ["Parent company of a group"] : []),
         ...(ent.otherNames.length > 0 ? [`Also known as: ${ent.otherNames.slice(0, 3).join("; ")}`] : []),
@@ -244,6 +276,19 @@ export async function lookupCompany(
     });
   }
 
+  const records = [...secFilers, ...gleifEntities];
+  if (owners.length > 0) {
+    const places = new Map(records.map((record) => [candidateId(record), placeOf(record)]));
+    candidates.sort((a, b) => (places.get(a.id) ?? 3) - (places.get(b.id) ?? 3));
+    unknowns.push(OWNER_CAUTION);
+  }
+  if (domainSummary && records.length > 0 && !records.some(ownerOf)) {
+    warnings.push(
+      owners.length > 0
+        ? `None of the SEC and GLEIF records has the name in the certificate or registration of ${inferredDomain} (${quoted(owners)}), so they can be other companies.`
+        : `Neither the certificate nor the registration shows which company owns ${inferredDomain}, so the SEC and GLEIF records match by name only and can be other companies. Look for the legal name in the website's terms or privacy policy, and search for that.`,
+    );
+  }
   if (candidates.length > 1) {
     warnings.push(
       `Found ${candidates.length} distinct corporate/registry candidates across sources. Confirm jurisdiction and registration ID before assuming they are the same legal entity.`,
@@ -258,7 +303,9 @@ export async function lookupCompany(
       ? `Found ${secFilers.length} SEC filer(s), ${gleifEntities.length} GLEIF legal entity record(s), and ${githubOrgs.length} GitHub org(s) for "${trimmed}".`
       : emptyStatus === "error"
         ? `Could not check "${trimmed}" in any registry.`
-        : `No SEC EDGAR, GLEIF LEI, or GitHub org records matched "${trimmed}".`) + collector.notChecked(registries);
+        : `No SEC EDGAR, GLEIF LEI, or GitHub org records matched "${trimmed}".`) +
+    (owners.length > 0 ? ` The certificate or registration of ${inferredDomain} names ${quoted(owners)}.` : "") +
+    collector.notChecked(registries);
 
   return capEvidence({
     schemaVersion: SCHEMA_VERSION,
@@ -286,6 +333,21 @@ export async function lookupCompany(
     }),
     meta: collector.meta(startedAt),
   }, options.maxEvidence);
+}
+
+/**
+ * The organizations in a website's certificate and in the registration of its domain. A subdomain has no registration of
+ * its own, and its certificate can name a host such as Netlify, Inc. That only counts if a record already has the name.
+ */
+function ownersOf({ domain, certificateHolder, rdap }: DomainLookupData, records: Array<SecCompanyRecord | GleifEntityRecord>): string[] {
+  const isSubdomain = (rdap?.ldhName?.toLowerCase() ?? registeredNames(domain)[0]) !== domain;
+  const names = [certificateHolder?.organization, isSubdomain ? null : rdap?.registrant].filter((name) => typeof name === "string");
+  return names.filter(
+    (name, i) =>
+      coreName(name) &&
+      names.findIndex((other) => isSameName(other, name)) === i &&
+      (!isSubdomain || records.some((record) => hasName(record, name))),
+  );
 }
 
 interface GleifApiResponse {
@@ -356,6 +418,22 @@ function withoutLegalForm(name: string): string {
 /** The SEC adds a state, a country or "ADR" to some names: "Tailored Brands, Inc. / DE". */
 function withoutState(title: string): string {
   return title.replace(/\s*\/\s*[A-Z]{2,3}\s*\/?$/, "");
+}
+
+const quoted = (names: string[]) => names.map((name) => `"${name}"`).join(" and ");
+
+function candidateId(record: SecCompanyRecord | GleifEntityRecord): string {
+  return "cik" in record ? `sec:CIK${record.cik}` : `gleif:${record.lei}`;
+}
+
+/** Whether two names differ only in the legal form, spaces and punctuation: "VusionGroup" and "VUSION GROUP S.A.". */
+function isSameName(a: string, b: string): boolean {
+  return coreName(a).replaceAll(" ", "") === coreName(b).replaceAll(" ", "");
+}
+
+function hasName(record: SecCompanyRecord | GleifEntityRecord, name: string): boolean {
+  const names = "cik" in record ? [withoutState(record.title)] : [record.legalName, ...record.otherNames, ...record.formerNames];
+  return names.some((own) => isSameName(own, name));
 }
 
 /** 3 for the same name, 2 if a name starts with the query, 1 if it contains the query, 0 if not. Only whole words count. */
