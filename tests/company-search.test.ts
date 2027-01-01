@@ -96,6 +96,13 @@ describe("company names in GLEIF", () => {
     assert.deepEqual((await search("!Acme", {})).searched, ["Acme,Acme.com", "Acme"]);
   });
 
+  it("searches initials in both spellings, and takes no name such as J.Acme for a domain", async () => {
+    const { names, searched } = await search("J.Acme", { main: [{ name: "J. Acme Group, LLC" }], closest: [{ name: "Jacobs Inc." }] });
+    assert.deepEqual(names.slice(0, 1), ["J. Acme Group, LLC"]);
+    assert.deepEqual(searched, ["J.Acme,J. Acme", "J.Acme,J. Acme"]);
+    assert.deepEqual((await search("J.A. Acme", {})).searched[0], "J.A. Acme,J.A.Acme,J. A. Acme");
+  });
+
   it("keeps the results of one search and reports the other if it fails", async () => {
     const { names, result } = await search("Acme", { closest: [{ name: "ACME" }], failing: true });
     assert.deepEqual(names, ["ACME"]);

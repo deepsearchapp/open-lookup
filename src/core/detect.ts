@@ -3,7 +3,7 @@ import { isIP } from "node:net";
 import { findPhoneNumbersInText } from "libphonenumber-js/max";
 import type { LookupKind } from "../types.js";
 import { accountBehind, shortAddress } from "./account-links.js";
-import { isDomainName, normalizeDomain } from "./domain-name.js";
+import { isDomainName, isNameWithInitials, normalizeDomain } from "./domain-name.js";
 import { readEmailAddresses } from "./email-address.js";
 import { isCoordinates, isStreetAddress } from "./street-address.js";
 
@@ -145,7 +145,7 @@ export function detectLookupKind(rawInput: string): DetectionResult {
 
   // 9. Bare domain name
   const domain = normalizeDomain(trimmed);
-  if (!trimmed.includes(" ") && isDomainName(domain)) {
+  if (!trimmed.includes(" ") && isDomainName(domain) && !isNameWithInitials(trimmed)) {
     return {
       kind: "domain",
       normalized: domain,

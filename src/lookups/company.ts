@@ -7,7 +7,7 @@ import {
   type LookupOptions,
   type LookupResult,
 } from "../types.js";
-import { isDomainName, nameInDomain, normalizeDomain } from "../core/domain-name.js";
+import { isDomainName, isNameWithInitials, nameInDomain, normalizeDomain } from "../core/domain-name.js";
 import { lookupDomain, type DomainLookupData } from "./domain.js";
 
 /** SEC EDGAR requires a plain "AppName ContactEmail" without URLs or parentheses. */
@@ -113,7 +113,7 @@ export async function lookupCompany(
     };
   }
 
-  const queryDomain = isDomainName(normalizeDomain(trimmed)) ? normalizeDomain(trimmed) : null;
+  const queryDomain = isDomainName(normalizeDomain(trimmed)) && !isNameWithInitials(trimmed) ? normalizeDomain(trimmed) : null;
   const inferredDomain = options.domain ? normalizeDomain(options.domain) : queryDomain;
   const searchTerm = queryDomain ? nameInDomain(queryDomain) : trimmed;
 
@@ -346,6 +346,12 @@ function nameFit(name: string, query: string): number {
   return core.startsWith(`${wanted} `) ? 2 : ` ${core} `.includes(` ${wanted} `) ? 1 : 0;
 }
 
+/** GLEIF finds "J. Crew Group" with "J. Crew", but not with "J.Crew", so initials are searched in both spellings. */
+function spellings(name: string): string {
+  const initials = /(?<!\p{L})(\p{L}{1,2})\.\s*(?=\p{L})/gu;
+  return [...new Set([name, name.replace(initials, "$1."), name.replace(initials, "$1. ")])].join(",");
+}
+
 async function queryGleif(
   query: string,
   limit: number,
@@ -377,11 +383,11 @@ async function queryGleif(
   // Large groups registered early, so the oldest current registrations include them.
   const [main, closest] = await Promise.allSettled([
     read(
-      /[\s.]/.test(name) ? name : `${name},${name}.com`,
+      /[\s.]/.test(name) ? spellings(name) : `${name},${name}.com`,
       "filter[entity.category]=GENERAL&filter[registration.status]=ISSUED&sort=registration.initialRegistrationDate&page[size]=200",
       "current companies",
     ),
-    read(name, "page[size]=25", "entities"),
+    read(spellings(name), "page[size]=25", "entities"),
   ]);
   const failure = [main, closest].find((answer) => answer.status === "rejected");
   if (failure) collector.recordFailure("gleif-lei", errorMessage(failure.reason));
