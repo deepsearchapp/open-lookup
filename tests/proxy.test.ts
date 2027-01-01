@@ -101,7 +101,8 @@ describe("behind a proxy", () => {
     const { asked, env } = await startProxy(t);
     const { code, stderr } = await run([CLI, "phone", "+1 415 555 0100"], env);
     assert.deepEqual({ code, asked }, { code: 0, asked: [] });
-    assert.match(stderr, /^Node\.js v\S+ can't use HTTPS_PROXY\. If requests fail, update Node\.js\.\n$/);
+    // Windows doesn't tell https_proxy from HTTPS_PROXY.
+    assert.match(stderr, /^Node\.js v\S+ can't use https_proxy\. If requests fail, update Node\.js\.\n$/i);
   });
 
   it("recognizes an answer of the proxy in place of the site", async () => {
