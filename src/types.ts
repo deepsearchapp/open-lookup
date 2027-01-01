@@ -137,6 +137,6 @@ export interface AddressLookupOptions extends LookupOptions {
 export interface PhotoLookupOptions extends LookupOptions {
   /** Allow fetching remote http(s) image URLs (default: true). Local paths are always read locally. */
   allowRemote?: boolean;
-  /** Maximum bytes to download for remote images (default: 15 MiB). */
+  /** Maximum bytes to download for remote images (default: 50 MiB). A larger image gives an error. */
   maxBytes?: number;
 }

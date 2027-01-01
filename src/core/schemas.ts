@@ -192,7 +192,7 @@ export const COMMAND_INPUT_SCHEMAS: Record<LookupKind | "auto", Record<string, u
   },
   photo: {
     command: "open-lookup photo <local-file-or-url>",
-    sources: ["Local SHA-256 + format/dimension parser", "Local EXIF/IPTC/XMP/GPS (exifr)", "Local PNG text chunks (AI generation metadata)", "Local C2PA JUMBF detector"],
+    sources: ["Local SHA-256 + format/dimension parser", "Local EXIF/IPTC/XMP/GPS (exifr)", "Local AI generation labels (XMP, Exif, PNG text)", "Local C2PA Content Credentials reader (not verified)"],
     input: {
       type: "object",
       required: ["target"],
