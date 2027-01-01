@@ -26,6 +26,13 @@ export const domainIn = text => new RegExp(domain).exec(text)?.[0].toLowerCase()
 // The registered part of a host, close enough to compare two hosts.
 export const site = host => host.split('.').slice(/\.(?:ac|com?|edu|gob?|gov|net|org?)\.[a-z]{2}$/.test(host) ? -3 : -2).join('.');
 
+// Endings that make the start of a host look like another site, as in "bank.com-login.example" or "www.bank.co.uk.example".
+const familiar = '(?:ac|com?|edu|gov|net|org)\\.[a-z]{2}|com|edu|gov|net|org';
+// Ordinary subdomains name countries too, as in "blog.de.example.com" or "s3.ca-central-1.example.com".
+const country = '(?<!(?:^|\\.)(?:app|blog|click|email|links?|mail|news|shop|store|url)\\.)'
+  + '(?:(?:au|be|ca|de|es|fr|ie|it|nl|pl|pt|uk)(?=\\.)|(?:au|be|ca|de|es|fr|ie|nl|pl|uk)(?=-[^.]+\\.[^.]+$))';
+const otherSite = new RegExp(`^(?:www\\d*\\.)?((?!www\\d*\\.)(?:[a-z\\d-]+\\.)*?[a-z\\d-]{2,}\\.(?:${familiar}|${country}))[.-](?![a-z]{2}\\.[a-z]{2}$)[^.]+\\.[^.]`);
+
 // Compares the host of a link with the address its text shows, as in an email.
 export function inspectLink(raw, text = '') {
   const hasScheme = /^https?:/i.test(raw);
@@ -37,6 +44,8 @@ export function inspectLink(raw, text = '') {
     if (!ip && (!host.includes('.') || host.length > 253 || !/^[a-z0-9._-]+$/.test(host))) return null;
     const observations = [];
     if (url.username || url.password) observations.push('text before @ can disguise the host');
+    const pretended = otherSite.exec(host)?.[1];
+    if (pretended) observations.push(`looks like ${site(pretended)} but is another site`);
     if (ip) observations.push('numeric address');
     if (host.split('.').some(label => label.startsWith('xn--'))) observations.push('internationalized domain');
     if (url.protocol === 'http:') observations.push('plain HTTP');
