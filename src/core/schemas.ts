@@ -134,7 +134,7 @@ export const COMMAND_INPUT_SCHEMAS: Record<LookupKind | "auto", Record<string, u
   },
   domain: {
     command: "open-lookup domain <domain>",
-    sources: ["RDAP (rdap.org)", "DNS (A/AAAA/MX/NS/TXT/SPF/DMARC/CAA)", "crt.sh CT Logs", "robots.txt / llms.txt / security.txt", "HTML metadata"],
+    sources: ["RDAP (the domain's registry)", "DNS (A/AAAA/MX/NS/TXT/SPF/DMARC/CAA)", "crt.sh CT Logs", "robots.txt / llms.txt / security.txt", "HTML metadata"],
     input: {
       type: "object",
       required: ["domain"],

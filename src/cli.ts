@@ -182,7 +182,7 @@ async function runDoctor(format: OutputFormat): Promise<number> {
     { name: "nhtsa-vpic", url: "https://vpic.nhtsa.dot.gov/api/vehicles/GetWMIsForManufacturer/honda?format=json" },
     { name: "gleif-lei", url: "https://api.gleif.org/api/v1/lei-records?page[size]=1" },
     { name: "github-api", url: "https://api.github.com/rate_limit" },
-    { name: "rdap", url: "https://rdap.org/domain/example.com" },
+    { name: "rdap", url: "https://data.iana.org/rdap/dns.json" },
     { name: "osm-nominatim", url: "https://nominatim.openstreetmap.org/status.php?format=json" },
   ];
 
