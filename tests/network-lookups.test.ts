@@ -582,6 +582,63 @@ describe("lookupVin under NHTSA's model names", () => {
     }
   });
 
+  it("takes the advice from NHTSA's Takata list unless a recall of the air bag gives it", async () => {
+    const look = (decoded: Record<string, string>, answer: () => Response) => {
+      const others = nhtsa({ decoded, listed: [decoded.Model?.toUpperCase() ?? ""] });
+      return lookupVin("1HGCG56402A000000", {
+        fetch: async (input, init) => (String(input).includes("recallsByVehicle") ? answer() : others(input, init)),
+      });
+    };
+    const recall = (NHTSACampaignNumber: string, parkIt: boolean) => () =>
+      jsonResp({ Count: 1, results: [{ NHTSACampaignNumber, Component: "AIR BAGS:FRONTAL", parkIt }] });
+    const advice = async (decoded: Record<string, string>, answer: () => Response) => {
+      const { data, warnings } = await look(decoded, answer);
+      return [data.doNotDrive, ...warnings.filter((warning) => warning.startsWith("NHTSA advises")).map((warning) => warning.split(/ until|\. Check/)[0])];
+    };
+
+    const ram = { Make: "DODGE", Model: "Ram", ModelYear: "2004" };
+    const all = "NHTSA advises owners not to drive this model";
+    const certain = "NHTSA advises owners not to drive certain cars of this model";
+    assert.deepEqual(await advice({ ...ram, Series: "2500" }, recall("14V770000", false)), [true, all]);
+    const flagged = await look({ ...ram, Series: "1500" }, recall("15V313000", true));
+    assert.deepEqual(flagged.warnings.length, 1);
+    assert.match(flagged.warnings[0] ?? "", /^NHTSA advises owners not to drive this model until it is repaired: recall 15V313000\./);
+    assert.deepEqual(await advice({ ...ram, ModelYear: "2010", Series: "DS (1500)" }, () => jsonResp({ results: [] }, 400)), [true, certain]);
+    assert.deepEqual(await advice({ Make: "FORD", Model: "Mustang", ModelYear: "2010" }, () => jsonResp({}, 503)), [true, all]);
+
+    // The page names a BMW by its generation: the 2006 sedan is newer than the 2006 coupe.
+    const bmw = (Model: string, ModelYear: string) => advice({ Make: "BMW", Model, ModelYear }, recall("08V384000", false));
+    assert.deepEqual(await bmw("325i", "2005"), [true, certain]);
+    assert.deepEqual(await bmw("325i", "2006"), [false]);
+    assert.deepEqual(await bmw("330Ci", "2006"), [true, certain]);
+    assert.deepEqual(await bmw("530iA", "2003"), [true, certain]);
+    assert.deepEqual(await bmw("X5", "2004"), [true, certain]);
+  });
+
+  it("finds the recalls of an automatic BMW, whose decoded name ends with an A", async () => {
+    const res = await lookupVin("WBADT434X3G000000", {
+      fetch: nhtsa({
+        decoded: { Make: "BMW", Model: "525iA", ModelYear: "2003", Series: "5-Series" },
+        listed: ["5 SERIES SPORT WAGON", "M5"],
+        complaints: { "BMW 525I": [[1, "WBADT43483G", "525I"]] },
+        recalls: { "BMW 525I": ["15V318000", "19V015000"] },
+      }),
+    });
+    assert.equal(res.data.recallsCount, 2);
+    assert.equal(res.data.vehicle?.model, "525iA");
+  });
+
+  it("leaves the advice open when the recalls are unknown", async () => {
+    const decoded = { Make: "BMW", Model: "", ModelYear: "2001" };
+    const unnamed = await lookupVin("WBAB9334X1J000000", { fetch: nhtsa({ decoded, listed: [] }) });
+    assert.equal(unnamed.data.doNotDrive, null);
+    assert.match(unnamed.warnings.join("\n"), /does not give the model of this vehicle, so recalls and complaints were not looked up\. .*nhtsa\.gov\/recalls/);
+
+    const focus = { Make: "FORD", Model: "Focus", ModelYear: "2012" };
+    assert.equal((await lookupVin("1FAHP3K26CL000000", { fetch: nhtsa({ decoded: focus, listed: ["FOCUS"], unanswered: "FORD FOCUS" }) })).data.doNotDrive, null);
+    assert.equal((await lookupVin("1FAHP3K26CL000000", { fetch: nhtsa({ decoded: focus, listed: ["FOCUS"] }) })).data.doNotDrive, false);
+  });
+
   it("finds advice that a recall gives only in its text", async () => {
     const recalls = [
       { NHTSACampaignNumber: "24V000000", Remedy: "Dealers will update the software, free of charge." },
