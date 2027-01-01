@@ -15,12 +15,12 @@ Every lookup returns a strict JSON or citation-indexed Markdown envelope (`schem
 
 - `company` / `lookup_company`: SEC EDGAR + GLEIF LEI + GitHub Org + optional domain RDAP/DNS
 - `handle` / `lookup_handle`: GitHub, Hacker News, Bluesky, Reddit, npm, PyPI, Hugging Face, ORCID, Keybase
-- `domain` / `lookup_domain`: RDAP, DNS (A/AAAA/MX/NS/TXT/SPF/DMARC/CAA), crt.sh CT logs, robots/llms/security.txt, HTML metadata
-- `email` / `lookup_email`: RFC syntax, role/disposable classification, domain MX/SPF/DMARC, Gravatar SHA-256, keys.openpgp.org
+- `domain` / `lookup_domain`: RDAP, DNS (A/AAAA/MX/NS/TXT/SPF/DMARC/CAA), website certificate, crt.sh CT logs, robots/llms/security.txt, HTML metadata
+- `email` / `lookup_email`: Syntax, role/webmail/alias/disposable classification, misspelled providers, domain MX/SPF/DMARC, Gravatar SHA-256, keys.openpgp.org, GitHub account of a no-reply address
 - `vin` / `lookup_vin`: Local ISO 3779 check-digit + NHTSA vPIC + NHTSA recalls & complaints, under the model names NHTSA files them by
 - `phone` / `lookup_phone`: 100% offline ITU/NANPA validation via libphonenumber-js/max (0 network calls)
 - `address` / `lookup_address`: OSM Nominatim + US Census Geocoder + elevation (USGS via OpenTopoData in the US, Open-Meteo elsewhere) + OSM Overpass (strictly place-only, never resident names)
-- `photo` / `lookup_photo`: Local SHA-256, dimensions, EXIF/IPTC/XMP/GPS, PNG AI text chunks, C2PA JUMBF markers (never uploads local files)
+- `photo` / `lookup_photo`: Local SHA-256, dimensions, EXIF/IPTC/XMP/GPS, AI labels, C2PA Content Credentials (never uploads local files)
 - `auto` / `lookup_auto`: Smart entity type classifier + router
 - `schema`: JSON Schema for inputs and `LookupResult`
 - `doctor`: Runtime and public registry health check

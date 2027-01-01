@@ -31,7 +31,7 @@ npx -y github:deepsearchapp/open-lookup handle torvalds --platforms github,hacke
 # Decode a VIN via ISO 3779 + NHTSA vPIC + NHTSA recalls & complaints
 npx -y github:deepsearchapp/open-lookup vin 1HGCM82633A004352
 
-# Inspect local photo EXIF, GPS, PNG AI metadata, and C2PA markers (never uploads the file)
+# Inspect local photo EXIF, GPS, AI labels, and C2PA Content Credentials (never uploads the file)
 npx -y github:deepsearchapp/open-lookup photo ./image.jpg --json
 ```
 
@@ -48,12 +48,12 @@ npx -y github:deepsearchapp/open-lookup photo ./image.jpg --json
 | --- | --- | --- |
 | `company` / `lookup_company` | SEC EDGAR (`company_tickers` + `submissions`), GLEIF LEI, GitHub Orgs, optional domain RDAP/DNS | Keeps every legal entity & jurisdiction as a separate candidate, starting with a group's parent company |
 | `handle` / `lookup_handle` | GitHub, Hacker News, Bluesky, Reddit, npm, PyPI, Hugging Face, ORCID, Keybase, by username or by a link such as `github.com/vercel/next.js` | Never merges matching usernames; `crossLinkHints` shows which profiles link to each other or are proven with a Keybase signature |
-| `domain` / `lookup_domain` | RDAP (`rdap.org`), live DNS (`A/AAAA/MX/NS/TXT/SPF/DMARC/CAA`), `crt.sh` CT logs, `robots.txt`/`llms.txt`/`security.txt`, page metadata | Distinguishes infrastructure configuration from corporate affiliation |
-| `email` / `lookup_email` | RFC syntax, role/disposable classification, domain MX/SPF/DMARC, Gravatar SHA-256, `keys.openpgp.org` | Never queries breach databases or private inbox providers |
+| `domain` / `lookup_domain` | RDAP from the registry of each domain, live DNS (`A/AAAA/MX/NS/TXT/SPF/DMARC/CAA`), the organization in the website's certificate, `crt.sh` CT logs, `robots.txt`/`llms.txt`/`security.txt`, page metadata | Distinguishes infrastructure configuration from corporate affiliation |
+| `email` / `lookup_email` | Syntax, role/webmail/alias/disposable classification, misspelled providers, domain MX/SPF/DMARC, Gravatar SHA-256, `keys.openpgp.org`, the GitHub account of a no-reply address | Never queries breach databases or private inbox providers |
 | `vin` / `lookup_vin` | Local ISO 3779 check-digit math + NHTSA vPIC decode + NHTSA Recalls + NHTSA Complaints, under the model names NHTSA files them by | Notes that zero recalls never proves a clean title or accident history |
-| `phone` / `lookup_phone` | 100% local `libphonenumber-js/max` (E.164, country, line type, toll-free/VoIP, NANPA `555-01XX` fictional range check) | Zero network calls; never leaks numbers to third parties |
+| `phone` / `lookup_phone` | 100% local `libphonenumber-js/max` (E.164, country, line type, toll-free/VoIP, numbers that regulators keep for fiction), for one or more numbers | Zero network calls; never leaks numbers to third parties |
 | `address` / `lookup_address` | OSM Nominatim, US Census Geocoder, elevation (USGS via OpenTopoData in the US, Open-Meteo elsewhere), OSM Overpass nearby context | Strictly place & geography facts only — never returns resident names |
-| `photo` / `lookup_photo` | Local SHA-256, format/dimensions, `exifr` (EXIF/IPTC/XMP/GPS), PNG text chunks (AI generation hints), C2PA JUMBF marker detection | Local files stay on disk (`uploadedAnywhere: false`); flags GPS privacy risks |
+| `photo` / `lookup_photo` | Local SHA-256, format/dimensions, `exifr` (EXIF/IPTC/XMP/GPS), AI generation labels, C2PA Content Credentials (read, not verified) | Local files stay on disk (`uploadedAnywhere: false`); flags GPS privacy risks |
 | `auto` / `lookup_auto` | Classifies local photo, image URL, email, `@handle` or account link, VIN, phone, domain, address, or company and routes automatically | Reports detection confidence and reasoning on stderr |
 
 ## Local MCP server
